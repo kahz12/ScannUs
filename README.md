@@ -97,9 +97,9 @@ python main.py -c          # configure .env (interactive wizard)
 python main.py             # launch interactive TUI
 ```
 
-**Requirements:** Python 3.11+, Firefox (for Selenium features). Optional: Ollama daemon for local LLM.
+**Requirements:** Python 3.11 to 3.14, Firefox (for Selenium features). Optional: Ollama daemon for local LLM. Python 3.15 cannot install the dependencies yet: presidio-analyzer, sherlock-project and google-genai cap numpy, pandas and websockets below the first releases with 3.15 wheels. CI runs a non-blocking 3.15 job that passes once they do.
 
-Keep the virtual environment active when you run ScannUs: Sherlock, Maigret and Holehe are command-line tools found on its `PATH`.
+Sherlock and Maigret are command-line tools: ScannUs looks for them on `PATH` and next to the Python interpreter of the virtual environment. Holehe runs inside ScannUs, so its command line, which upgrades itself with pip on every launch, never starts and the pinned version stays in place.
 
 > ScannUs works with **zero API keys** (DuckDuckGo + free HIBP endpoints + crt.sh + Wayback + Sherlock). Add Gemini for free AI features.
 

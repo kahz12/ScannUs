@@ -289,18 +289,22 @@ class TestExtractorsExportsAndEngines:
             ex_rows = list(csv.reader(f))
         assert ex_rows[1][1] == "'@evil"
 
-    def test_tech_scanner_verifies_tls_first_and_falls_back_on_ssl_error(self, monkeypatch):
-        calls = []
+    def test_tech_scanner_checks_the_certificate_and_scans_anyway(self, monkeypatch, capsys):
+        verified, scanned = [], []
 
-        def fake_get(url, **kwargs):
-            calls.append(kwargs.get("verify"))
-            if kwargs.get("verify", True):
-                raise requests.exceptions.SSLError("self-signed")
-            return SimpleNamespace(url=url, text="<html></html>", headers={})
+        def fake_head(url, **kwargs):
+            verified.append(kwargs.get("verify"))
+            raise requests.exceptions.SSLError("self-signed")
 
-        monkeypatch.setattr(tech_scanner.requests, "get", fake_get)
+        monkeypatch.setattr(tech_scanner.requests, "head", fake_head)
+        monkeypatch.setattr(tech_scanner, "_wappalyzer_scan",
+                            lambda url, mode: scanned.append(mode) or [])
+
         tech_scanner._detect_wappalyzer("https://self-signed.invalid/")
-        assert calls == [True, False]
+
+        assert verified == [True]
+        assert scanned == ["full"]
+        assert "TLS verification failed" in capsys.readouterr().out
 
     def test_ddg_handles_missing_href_and_missing_snippet(self):
         html = (

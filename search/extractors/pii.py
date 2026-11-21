@@ -144,7 +144,15 @@ def _to_e164(num) -> str | None:
 
 
 def _extract_phones_from_text(text: str) -> set[str]:
-    """Extracts phone numbers from *text* using libphonenumber."""
+    """Extracts phone numbers from *text* using libphonenumber, as written there."""
+    return set(_phones_by_e164(text).values())
+
+
+def _phones_by_e164(text: str) -> dict[str, str]:
+    """
+    Maps each valid phone number in *text*, in E.164 form, to how it was first
+    written there. A bare run of digits counts only next to a phone keyword.
+    """
     seen_canonical: dict[str, str] = {}
 
     for region in ("ZZ", *_PHONE_REGIONS):
@@ -162,7 +170,7 @@ def _extract_phones_from_text(text: str) -> set[str]:
                 continue
             seen_canonical[canonical] = written
 
-    return set(seen_canonical.values())
+    return seen_canonical
 
 
 def _extract_phones_from_html(text: str) -> set[str]:

@@ -160,13 +160,23 @@ class TestStartupScreen:
         assert ui._configured_ai_summary(False)[0] == label
         assert ui._configured_ai_summary(True)[0].startswith("Gemini")
 
-    def test_version_falls_back_when_not_installed(self, monkeypatch):
-        def missing(name):
-            raise LookupError(name)
+    def test_version_comes_from_the_checkout(self):
+        import tomllib
 
-        monkeypatch.setattr("importlib.metadata.version", missing)
+        with open(ui._PYPROJECT, "rb") as f:
+            assert ui._app_version() == tomllib.load(f)["project"]["version"]
 
-        assert ui._app_version() == "0.1.0"
+    @pytest.mark.parametrize("installed, shown", [("0.2.0", "0.2.0"), (None, "unknown")])
+    def test_version_without_a_checkout(self, monkeypatch, tmp_path, installed, shown):
+        def version(name):
+            if installed is None:
+                raise LookupError(name)
+            return installed
+
+        monkeypatch.setattr(ui, "_PYPROJECT", str(tmp_path / "missing.toml"))
+        monkeypatch.setattr("importlib.metadata.version", version)
+
+        assert ui._app_version() == shown
 
     @pytest.mark.parametrize("found, backend", [
         ({"sherlock"}, "Sherlock"), ({"maigret"}, "Maigret"), (set(), "none")])

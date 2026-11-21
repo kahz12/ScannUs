@@ -9,6 +9,7 @@ All visual output and user interaction in ScannUs flows through this module
 to ensure a single, consistent look and behaviour across every screen.
 """
 
+import os
 import sys
 from typing import Sequence
 
@@ -410,13 +411,27 @@ def _gradient_banner() -> Text:
     return text
 
 
+_PYPROJECT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "pyproject.toml")
+
+
 def _app_version() -> str:
-    """Reads the package version from metadata (aligned with pyproject.toml)."""
+    """
+    The version in the checkout's pyproject.toml, since ``python main.py`` runs
+    from the source tree; the installed package metadata when there is no
+    checkout. Metadata alone shows the version of the last ``pip install``.
+    """
+    import tomllib
+    try:
+        with open(_PYPROJECT, "rb") as f:
+            return tomllib.load(f)["project"]["version"]
+    except (OSError, KeyError, tomllib.TOMLDecodeError):
+        pass
     try:
         from importlib.metadata import version
         return version("scannus")
     except Exception:
-        return "0.1.0"
+        return "unknown"
 
 
 def _configured_ai_summary(google_api_key_found: bool) -> tuple[str, str]:

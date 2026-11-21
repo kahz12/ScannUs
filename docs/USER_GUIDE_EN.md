@@ -581,7 +581,10 @@ Output:
 URL Analysis → Scan web technologies
 ```
 
-Runs Wappalyzer (preferred) or webtech (fallback) against the URL and prints a categorised table:
+Runs Wappalyzer (preferred) or webtech (fallback) against the URL and prints a categorised table. Wappalyzer
+loads the page in Playwright's Chromium so it also sees what scripts render; run `playwright install chromium`
+once to enable it. Without a browser it falls back to an HTTP scan that finds fewer technologies. The scan
+itself does not verify certificates, so ScannUs checks the certificate first and warns when it fails:
 
 ```
 CMS              WordPress 6.4
@@ -800,6 +803,8 @@ same address is instant. A run in which no service answered is not cached.
 
 - Per-site detectors rot as services change their reset UX — expect occasional
   false negatives. Pin a known-good `holehe` version in `requirements.txt`.
+  ScannUs runs Holehe's checks inside its own process, so the `holehe`
+  command, which upgrades itself with pip, never starts and the pin holds.
 - Holehe reports a rate limit and a failed request the same way. ScannUs counts
   those services as **unchecked** and shows them apart in the total, since the
   email may still be registered there. When no service answers at all, the

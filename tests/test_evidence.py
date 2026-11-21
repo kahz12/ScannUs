@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+from contextlib import closing
 import stat
 import sys
 
@@ -131,7 +132,7 @@ class TestDatabase:
 
         db.delete_case("acme")
 
-        with sqlite3.connect(path) as conn:
+        with closing(sqlite3.connect(path)) as conn:
             assert conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == 0
 
     def test_database_from_an_earlier_version_is_upgraded(self, tmp_path):

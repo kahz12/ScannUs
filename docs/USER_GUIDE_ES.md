@@ -581,7 +581,11 @@ Salida:
 Análisis de URL → Escanear tecnologías web
 ```
 
-Ejecuta Wappalyzer (preferido) o webtech (de respaldo) contra la URL e imprime una tabla categorizada:
+Ejecuta Wappalyzer (preferido) o webtech (de respaldo) contra la URL e imprime una tabla categorizada.
+Wappalyzer carga la página en el Chromium de Playwright, así que también ve lo que generan los scripts;
+ejecuta `playwright install chromium` una vez para activarlo. Sin navegador hace un escaneo HTTP que
+detecta menos tecnologías. El escaneo no verifica certificados, así que ScannUs comprueba antes el
+certificado y avisa si falla:
 
 ```
 CMS              WordPress 6.4
@@ -802,7 +806,10 @@ respondió no se guarda en caché.
 
 - Los detectores por sitio se degradan a medida que los servicios cambian sus
   flujos de recuperación — espera falsos negativos ocasionales. Fija una
-  versión conocida de `holehe` en `requirements.txt`.
+  versión conocida de `holehe` en `requirements.txt`. ScannUs ejecuta las
+  comprobaciones de Holehe dentro de su propio proceso, así que nunca arranca
+  el comando `holehe`, que se actualiza solo con pip, y la versión fijada se
+  mantiene.
 - Holehe informa igual un rate limit que una petición fallida. ScannUs cuenta
   esos servicios como **no comprobados** y los muestra aparte en el total,
   porque el email podría estar registrado ahí. Si no responde ningún servicio,

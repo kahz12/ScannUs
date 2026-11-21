@@ -171,110 +171,87 @@ class TestEntityGraph:
 # Technology fingerprinting
 # ---------------------------------------------------------------------------
 
-@pytest.fixture
-def wappalyzer(monkeypatch):
-    """Selects the python-Wappalyzer backend with a stand-in analyzer."""
-    holder = SimpleNamespace(with_versions=None, plain=["Nginx"], get_fails=None)
-
-    class Analyzer:
-        def analyze_with_versions_and_categories(self, page):
-            if isinstance(holder.with_versions, BaseException):
-                raise holder.with_versions
-            return holder.with_versions
-
-        def analyze(self, page):
-            return holder.plain
-
-    calls = []
-
-    def get(url, **kwargs):
-        calls.append(kwargs.get("verify"))
-        if holder.get_fails and kwargs.get("verify"):
-            raise holder.get_fails
-        return SimpleNamespace(url=url)
-
-    holder.verify_calls = calls
-    monkeypatch.setattr(ts, "_WAPPALYZER", Analyzer())
-    monkeypatch.setattr(ts, "_WAPPALYZER_FLAVOUR", "python-Wappalyzer")
-    monkeypatch.setattr(ts.requests, "get", get)
-    monkeypatch.setattr(ts, "WebPage", SimpleNamespace(new_from_response=lambda r: r),
-                        raising=False)
-    return holder
-
-
 class TestWappalyzer:
-    def test_versions_and_categories(self, wappalyzer):
-        wappalyzer.with_versions = {
-            "Nginx": {"versions": ["1.25"], "categories": [{"name": "Web servers"}]},
-            "React": {"versions": [], "categories": ["JavaScript frameworks"]},
-            "Odd": None,
-        }
-
-        assert ts._detect_wappalyzer(URL) == [
-            ("Nginx", "1.25", "Web servers"), ("React", "", "JavaScript frameworks"),
-            ("Odd", "", "")]
-
-    def test_older_api_gives_names_only(self, wappalyzer):
-        wappalyzer.with_versions = AttributeError("old release")
-
-        assert ts._detect_wappalyzer(URL) == [("Nginx", "", "")]
-
-    def test_bad_certificate_is_retried_unverified(self, wappalyzer, flat):
-        wappalyzer.get_fails = requests.exceptions.SSLError("self-signed")
-        wappalyzer.with_versions = {}
-
-        ts._detect_wappalyzer(URL)
-
-        assert wappalyzer.verify_calls == [True, False]
-        assert "retrying without certificate check" in flat()
-
-    def test_unreachable_page(self, wappalyzer, monkeypatch, flat):
-        def refused(url, **kwargs):
-            raise requests.exceptions.ConnectionError("refused")
-
-        monkeypatch.setattr(ts.requests, "get", refused)
-
-        assert ts._detect_wappalyzer(URL) == []
-        assert "Wappalyzer fetch error: refused" in flat()
-
-
-class TestWappalyzerFork:
     @pytest.fixture
-    def fork(self, monkeypatch):
-        holder = SimpleNamespace(result=None)
+    def scans(self, monkeypatch):
+        """Answers each scan mode from ``scans.results`` (rows or an exception)."""
+        holder = SimpleNamespace(results={}, modes=[])
 
-        def analyze(url):
-            if isinstance(holder.result, BaseException):
-                raise holder.result
-            return holder.result
+        def scan(url, mode):
+            holder.modes.append(mode)
+            answer = holder.results[mode]
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
 
-        monkeypatch.setattr(ts, "_WAPPALYZER", SimpleNamespace(analyze=analyze))
-        monkeypatch.setattr(ts, "_WAPPALYZER_FLAVOUR", "wappalyzer")
+        monkeypatch.setattr(ts, "_tls_check", lambda url: None)
+        monkeypatch.setattr(ts, "_wappalyzer_scan", scan)
         return holder
 
+    def test_browser_scan_first(self, scans):
+        scans.results = {"full": [("Wagtail", "", "CMS")]}
+
+        assert ts._detect_wappalyzer(URL) == ("full", [("Wagtail", "", "CMS")])
+        assert scans.modes == ["full"]
+
+    def test_http_scan_without_a_browser(self, scans, flat):
+        scans.results = {"full": RuntimeError("Executable doesn't exist\nlong text"),
+                         "balanced": [("Varnish", "", "Caching")]}
+
+        assert ts._detect_wappalyzer(URL) == ("balanced", [("Varnish", "", "Caching")])
+        out = flat()
+        assert "Browser scan unavailable (Executable doesn't exist)" in out
+        assert "playwright install chromium" in out
+
+    def test_both_scans_failing(self, scans, flat):
+        scans.results = {"full": RuntimeError("no browser"),
+                         "balanced": RuntimeError("timeout")}
+
+        assert ts._detect_wappalyzer(URL) == ("balanced", [])
+        assert "Wappalyzer scan failed: timeout" in flat()
+
     @pytest.mark.parametrize("result", [
-        {URL: {"Nginx": {"version": "1.25", "categories": ["Web servers"]},
-               "PHP": {"category": "Programming languages"}, "Bare": None}},
-        {"Nginx": {"version": "1.25", "categories": ["Web servers"]},
-         "PHP": {"category": "Programming languages"}, "Bare": None},
+        {URL: {"Nginx": {"version": "1.25", "categories": ["Web servers"]}, "Odd": None}},
+        {"https://acme.test/home": {"Nginx": {"version": "1.25", "categories": ["Web servers"]},
+                                    "Odd": None}},
     ])
-    def test_both_report_shapes(self, fork, result):
-        fork.result = result
+    def test_rows_from_the_result_or_its_redirect(self, monkeypatch, result):
+        seen = []
+        monkeypatch.setattr("wappalyzer.analyze",
+                            lambda url, scan_type, timeout: seen.append(scan_type) or result)
 
-        assert ts._detect_wappalyzer(URL) == [
-            ("Nginx", "1.25", "Web servers"), ("PHP", "", "Programming languages"),
-            ("Bare", "", "")]
+        assert ts._wappalyzer_scan(URL, "balanced") == [("Nginx", "1.25", "Web servers"),
+                                                         ("Odd", "", "")]
+        assert seen == ["balanced"]
 
-    def test_failure(self, fork, flat):
-        fork.result = RuntimeError("blocked")
+    def test_empty_result(self, monkeypatch):
+        monkeypatch.setattr("wappalyzer.analyze", lambda url, scan_type, timeout: None)
 
-        assert ts._detect_wappalyzer(URL) == []
-        assert "Wappalyzer fetch error: blocked" in flat()
+        assert ts._wappalyzer_scan(URL, "fast") == []
 
-    def test_unknown_flavour(self, monkeypatch):
-        monkeypatch.setattr(ts, "_WAPPALYZER_FLAVOUR", None)
 
-        assert ts._detect_wappalyzer(URL) == []
+class TestCertificateCheck:
+    @pytest.mark.parametrize("failure, warned", [
+        (requests.exceptions.SSLError("self-signed"), True),
+        (requests.exceptions.ConnectionError("refused"), False),
+        (None, False),
+    ])
+    def test_https(self, monkeypatch, flat, failure, warned):
+        def head(url, **kwargs):
+            assert kwargs["verify"] is True
+            if failure:
+                raise failure
+
+        monkeypatch.setattr(ts.requests, "head", head)
+
+        ts._tls_check(URL)
+
+        assert ("TLS verification failed" in flat()) is warned
+
+    def test_plain_http_is_not_checked(self, monkeypatch):
+        monkeypatch.setattr(ts.requests, "head", lambda *a, **k: pytest.fail("checked"))
+
+        ts._tls_check("http://acme.test/")
 
 
 class TestWebTech:
@@ -337,7 +314,7 @@ class TestTechScan:
         assert "No technologies detected" in flat()
 
     def test_no_backend_installed(self, monkeypatch, flat):
-        monkeypatch.setattr(ts, "_WAPPALYZER", None)
+        monkeypatch.setattr(ts, "_HAS_WAPPALYZER", False)
         monkeypatch.setattr(ts, "_HAS_WEBTECH", False)
 
         assert ts.tech_scan(URL) == ("none", [])
@@ -345,8 +322,8 @@ class TestTechScan:
         assert "No fingerprinting backend available" in flat()
 
     def test_webtech_after_an_empty_wappalyzer(self, monkeypatch):
-        monkeypatch.setattr(ts, "_WAPPALYZER", object())
-        monkeypatch.setattr(ts, "_detect_wappalyzer", lambda url: [])
+        monkeypatch.setattr(ts, "_HAS_WAPPALYZER", True)
+        monkeypatch.setattr(ts, "_detect_wappalyzer", lambda url: ("full", []))
         monkeypatch.setattr(ts, "_HAS_WEBTECH", True)
         monkeypatch.setattr(ts, "_detect_webtech", lambda url: [])
 

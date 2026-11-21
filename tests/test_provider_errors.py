@@ -145,3 +145,39 @@ class TestCallers:
     def test_dork_generation_reports_the_failure(self, gemini, capsys):
         assert IAAgent(gemini).generate_gdork("acme staff") is None
         assert "client not initialized" in " ".join(capsys.readouterr().out.split())
+
+
+class TestOllamaModels:
+    @pytest.fixture
+    def tags(self, monkeypatch):
+        holder = SimpleNamespace(reply=SimpleNamespace(status_code=200, json=lambda: {
+            "models": [{"name": "qwen2.5:3b"}, {"name": "llama3:latest"}, {}]}))
+
+        def get(url, timeout):
+            if isinstance(holder.reply, BaseException):
+                raise holder.reply
+            return holder.reply
+
+        ollama = OllamaGenerator(model_name="mistral", host="http://ollama.test")
+        monkeypatch.setattr(ollama._requests, "get", get)
+        holder.ollama = ollama
+        return holder
+
+    def test_installed_models(self, tags):
+        assert tags.ollama.installed_models() == ["qwen2.5:3b", "llama3:latest"]
+
+    @pytest.mark.parametrize("reply", [ConnectionError("refused"),
+                                       SimpleNamespace(status_code=500, json=dict)])
+    def test_daemon_that_does_not_answer(self, tags, reply):
+        tags.reply = reply
+
+        assert tags.ollama.installed_models() == []
+        assert tags.ollama.use_installed_model() is False
+
+    @pytest.mark.parametrize("configured, used", [
+        ("mistral", "qwen2.5:3b"), ("llama3", "llama3"), ("qwen2.5:3b", "qwen2.5:3b")])
+    def test_configured_model_is_kept_when_pulled(self, tags, configured, used):
+        tags.ollama.model_name = configured
+
+        assert tags.ollama.use_installed_model() is True
+        assert tags.ollama.model_name == used

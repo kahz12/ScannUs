@@ -10,6 +10,7 @@ runner so starting the CLI stays fast.
 """
 
 import os
+from types import SimpleNamespace
 
 from cli.ui import (
     console, THEME,
@@ -130,10 +131,83 @@ def select_ia_agent():
             print_error(f"Ollama daemon not reachable at {gen.host}. "
                         f"Start it with `ollama serve` or set OLLAMA_HOST.")
             return None
+        configured = gen.model_name
+        if not gen.use_installed_model():
+            print_error(f"Ollama has no model yet. Pull one with `ollama pull {configured}`.")
+            return None
+        if gen.model_name != configured:
+            print_warn(f"Model '{configured}' is not pulled; using '{gen.model_name}'.")
         print_success(f"Ollama selected ({gen.model_name} @ {gen.host}).")
         return IAAgent(gen)
 
     return None
+
+
+def provider_switcher(ia_agent):
+    """
+    Builds the callback the planner calls when its model declines a step or
+    does not answer. It offers every other provider that can answer now, each
+    once, says whether the goal would leave this machine, and returns the
+    chosen generator, or None to stop.
+    """
+    from rich.markup import escape
+    from core.ai_agent import (
+        GeminiGenerator, OpenAIGenerator, AnthropicGenerator, OllamaGenerator,
+    )
+
+    tried = {type(ia_agent.generator).__name__}
+
+    def local_model():
+        try:
+            gen = OllamaGenerator()
+        except Exception:
+            return None
+        return gen if gen.use_installed_model() else None
+
+    def candidates():
+        found = []
+        if "GeminiGenerator" not in tried and os.getenv("GOOGLE_API_KEY_FOR_GEMINI"):
+            found.append(("Google Gemini", "ge", "cloud · the goal is sent to Google"))
+        if "OpenAIGenerator" not in tried and os.getenv("OPENAI_API_KEY"):
+            found.append(("OpenAI", "op", "cloud · the goal is sent to OpenAI"))
+        if "AnthropicGenerator" not in tried and os.getenv("ANTHROPIC_API_KEY"):
+            found.append(("Anthropic Claude", "claude", "cloud · the goal is sent to Anthropic"))
+        if "OllamaGenerator" not in tried:
+            gen = local_model()
+            if gen:
+                found.append((f"Ollama · {gen.model_name}", "ollama",
+                              "local · nothing leaves this machine"))
+        return found
+
+    def switch(reason: str):
+        options = candidates()
+        if not options:
+            return None
+        print_warn(f"{_agent_label(ia_agent)} could not plan the next step: {escape(reason)}")
+        choice = select_menu(
+            "Continue with another AI provider?",
+            options + [("No, stop here", "stop", "")],
+            default=options[0][1],
+        )
+        if choice in (None, "stop"):
+            return None
+        try:
+            generator = {
+                "ge":     GeminiGenerator,
+                "op":     OpenAIGenerator,
+                "claude": AnthropicGenerator,
+                "ollama": local_model,
+            }[choice]()
+        except Exception as e:
+            print_error(f"Could not start that provider: {escape(str(e))}")
+            return None
+        if generator is None:
+            return None
+        tried.add(type(generator).__name__)
+        print_success(f"Continuing with {_agent_label(SimpleNamespace(generator=generator))}.")
+        return generator
+
+    return switch
 
 
 # ---------------------------------------------------------------------------

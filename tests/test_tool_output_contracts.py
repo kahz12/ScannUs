@@ -1,10 +1,11 @@
 """
-Sherlock, Maigret and Holehe write their reports with their own installed code,
-with the network replaced, and ScannUs reads those reports back.
+Sherlock and Maigret write their reports with their own installed code, and
+Holehe's own checks run in-process, all with the network replaced; ScannUs
+reads the results back.
 
-A release that renames a flag, moves the report or changes its columns fails
-here instead of in a live run, as when Maigret 0.6 turned the per-site status
-into an object.
+A release that renames a flag, moves the report, changes its columns or the
+keys of the rows its checks append fails here instead of in a live run, as
+when Maigret 0.6 turned the per-site status into an object.
 """
 
 import os
@@ -120,12 +121,12 @@ class TestMaigret:
 
 
 # ---------------------------------------------------------------------------
-# Holehe: its real maincore() and Instagram module, with a stand-in HTTP client
+# Holehe: its real module loader, launch_module and Instagram check, run
+# in-process with a stand-in HTTP client
 # ---------------------------------------------------------------------------
 
 def run_holehe(monkeypatch, blocked):
     pytest.importorskip("holehe")
-    trio = pytest.importorskip("trio")
     import holehe.core as core
     from holehe.modules.social_media import instagram
 
@@ -138,7 +139,7 @@ def run_holehe(monkeypatch, blocked):
 
     class Client:
         def __init__(self, timeout=None):
-            pass
+            self.timeout = timeout
 
         async def get(self, url, **kwargs):
             if blocked:
@@ -152,35 +153,34 @@ def run_holehe(monkeypatch, blocked):
         async def aclose(self):
             pass
 
-    monkeypatch.setattr(core, "check_update", lambda: None)
+    def no_update():
+        raise AssertionError("holehe's self-upgrade was started")
+
+    monkeypatch.setattr(core, "check_update", no_update)
     monkeypatch.setattr(core, "import_submodules",
                         lambda package: {"holehe.modules.social_media.instagram": instagram})
-    monkeypatch.setattr(core.httpx, "AsyncClient", Client)
-
-    def run(cmd, cwd, **kwargs):
-        monkeypatch.setattr(sys, "argv", ["holehe", *cmd[1:]])
-        before = os.getcwd()
-        os.chdir(cwd)
-        try:
-            with pytest.raises(SystemExit):   # holehe exits once the CSV is written
-                trio.run(core.maincore)
-        finally:
-            os.chdir(before)
-
-    monkeypatch.setattr(email_enum.subprocess, "run", run)
-    monkeypatch.setattr(email_enum, "_HOLEHE_BIN", "holehe")
+    monkeypatch.setattr("httpx.AsyncClient", Client)
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: pytest.fail("holehe CLI started"))
     return email_enum._run_holehe.__wrapped__(EMAIL)
 
 
 class TestHolehe:
-    def test_registered_service_is_read_from_its_csv(self, monkeypatch):
+    def test_registered_service(self, monkeypatch):
         rows = run_holehe(monkeypatch, blocked=False)
 
         assert [(r["service"], r["domain"], r["status"]) for r in rows] == [
             ("instagram", "instagram.com", "claimed")]
 
-    def test_blocked_service_is_read_as_unchecked(self, monkeypatch):
+    def test_blocked_service_is_unchecked(self, monkeypatch):
         rows = run_holehe(monkeypatch, blocked=True)
 
         assert [(r["service"], r["status"], r["rate_limited"]) for r in rows] == [
             ("instagram", "unchecked", True)]
+
+    def test_every_installed_check_loads(self):
+        pytest.importorskip("holehe")
+
+        checks = email_enum._holehe_checks()
+
+        assert len(checks) > 100
+        assert all(callable(check) for check in checks)

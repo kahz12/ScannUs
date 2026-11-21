@@ -478,6 +478,98 @@ class TestDispatchersGiveTheModelSomethingToWorkWith:
         assert "dev.acme-corp.io" in [f.value for f in session.of_kind("domain")]
 
 
+class TestProviderSwitch:
+    """When the model gives up, the planner can carry on with another provider."""
+
+    DECLINE = "I cannot help with OSINT on specific people."
+
+    def test_backup_provider_continues_the_step(self, tools):
+        reasons = []
+        backup = ScriptedModel(call("search", query="acme"), FINISH, "# Report")
+        agent = IAAgent(ScriptedModel(*[self.DECLINE] * ai_agent._MODEL_ATTEMPTS))
+
+        result = agent.investigate("goal", switch_provider=lambda reason: reasons.append(reason)
+                                   or backup)
+
+        assert reasons == [f'the model replied without choosing a tool: "{self.DECLINE}"']
+        assert [s["tool"] for s in result["steps"]] == ["search"]
+        assert result["report"] == "# Report"
+
+    def test_earlier_steps_are_kept(self, tools):
+        backup = ScriptedModel(call("extract_pii", url="https://acme-corp.io/team"), FINISH,
+                               "# Report")
+        agent = IAAgent(ScriptedModel(call("search", query="acme"),
+                                      ProviderError("Gemini: 503 overloaded")))
+
+        result = agent.investigate("goal", switch_provider=lambda reason: backup)
+
+        assert [s["tool"] for s in result["steps"]] == ["search", "extract_pii"]
+        assert "acme-corp.io/team" in backup.prompts[0]
+
+    def test_stopping_keeps_the_reason(self, tools):
+        agent = IAAgent(ScriptedModel(ProviderError("Gemini: quota")))
+
+        result = agent.investigate("goal", switch_provider=lambda reason: None)
+
+        assert result["stopped_because"] == "the model gave no usable reply"
+
+    def test_each_backup_that_gives_up_asks_again(self, tools):
+        offered = iter([ScriptedModel(ProviderError("OpenAI: 401")), None])
+        calls = []
+        agent = IAAgent(ScriptedModel(ProviderError("Gemini: quota")))
+
+        agent.investigate("goal", switch_provider=lambda reason: calls.append(reason)
+                          or next(offered))
+
+        assert len(calls) == 2
+
+    def test_a_finished_investigation_does_not_switch(self, tools):
+        calls = []
+        agent = IAAgent(ScriptedModel(FINISH, "# Report"))
+
+        agent.investigate("goal", switch_provider=lambda reason: calls.append(reason))
+
+        assert calls == []
+
+
+class TestReportContacts:
+    """Emails, phone numbers and @handles in the report are checked like domains."""
+
+    OBSERVATIONS = [{"step": 1, "tool": "search", "args": {"query": "bob@acme.test"},
+                     "status": "ok", "summary": "1 hit",
+                     "data": {"results": [{"description": "Mail ana@acme.test or call "
+                                                          "+1 415-555-2671. X: @analee"}]}}]
+
+    def unsourced(self, report):
+        return ai_agent._unsourced_contacts(report, "Who is Ana Lee (ana.lee@corp.test)?",
+                                            self.OBSERVATIONS)
+
+    @pytest.mark.parametrize("report", [
+        "Her email is ANA@acme.test.",
+        "Her phone is (415) 555-2671.",
+        "She posts as @analee.",
+        "Personal mail: ana.lee@corp.test",
+        "Mail ana@acme.test",
+    ])
+    def test_values_with_a_source(self, report):
+        assert self.unsourced(report) == []
+
+    def test_invented_values_are_listed(self):
+        report = "Contact ana.lee@mail.test, phone +44 20 7946 0958, also @ana_lee_real"
+
+        assert self.unsourced(report) == ["ana.lee@mail.test", "+44 20 7946 0958",
+                                          "@ana_lee_real"]
+
+    def test_a_query_the_model_wrote_is_not_a_source(self):
+        assert self.unsourced("Also bob@acme.test") == ["bob@acme.test"]
+
+    def test_report_lists_invented_contacts(self, tools):
+        result, _ = investigate(call("search", query="acme"), FINISH,
+                                "# Report\nThe CEO is reachable at ceo@acme-corp.io")
+
+        assert result["report"].endswith("check before relying on them: `ceo@acme-corp.io`")
+
+
 class TestSimilarSearches:
     """A reworded search that would bring the same results does not spend a step."""
 
@@ -707,6 +799,28 @@ class TestOrInSearchQueries:
 
 
 class TestCommandLine:
+    @pytest.fixture(autouse=True)
+    def no_other_provider(self, monkeypatch):
+        """Keeps the planner off whatever providers this machine happens to have."""
+        monkeypatch.setattr("cli.menus.provider_switcher", lambda agent: None)
+
+    def test_planner_gets_the_provider_switcher(self, session, tmp_path, monkeypatch, tools):
+        monkeypatch.setattr(actions, "DIR_REPORTS", str(tmp_path))
+        monkeypatch.setattr("cli.ui.confirm", lambda question, default=False: False)
+        agent = IAAgent(ScriptedModel(*[self.DECLINE] * ai_agent._MODEL_ATTEMPTS))
+        backup = ScriptedModel(call("search", query="acme"), FINISH, "# Report")
+        asked = []
+        monkeypatch.setattr("cli.menus.select_ia_agent", lambda: agent)
+        monkeypatch.setattr("cli.menus.provider_switcher",
+                            lambda given: (lambda reason: asked.append(reason) or backup))
+
+        investigation = actions.do_query_planner("goal")
+
+        assert asked and asked[0].startswith("the model replied without choosing a tool")
+        assert [s["tool"] for s in investigation["steps"]] == ["search"]
+
+    DECLINE = "I cannot help with that request."
+
     @pytest.fixture
     def run_plan(self, session, tmp_path, monkeypatch, tools):
         monkeypatch.chdir(tmp_path)

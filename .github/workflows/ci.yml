@@ -26,10 +26,20 @@ jobs:
   test:
     name: Tests (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Python 3.15 cannot install yet: presidio-analyzer caps numpy below 2.5 and
+    # preshed below 3.0.14, sherlock-project caps pandas below 3 and google-genai
+    # caps websockets below 17, and none of those versions ship 3.15 wheels.
+    # The job runs anyway so it turns green on its own once they move.
+    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
+        experimental: [false]
+        include:
+          - python-version: "3.15"
+            experimental: true
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

@@ -2,15 +2,18 @@
 analysis/tech_scanner.py — Web technology fingerprinting.
 
 Engine priority:
-  1. ``Wappalyzer`` (``python-Wappalyzer`` / ``wappalyzer``)
-       — maintained database of ~2,500 technology signatures.
-  2. ``WebTech`` — legacy fallback when Wappalyzer is not installed.
+  1. ``wappalyzer`` (s0md3v/wappalyzer-next) — maintained signature database.
+       Its "full" mode loads the page in Playwright's Chromium and sees what
+       scripts render; without a browser the scan drops to the "balanced"
+       HTTP mode, which also reads DNS records and robots.txt.
+  2. ``WebTech`` — fallback when wappalyzer is not installed or finds nothing.
 
 Public API:
   ``tech_scan(url)``                 — print a styled Rich table.
   ``detect_technologies(url)``       — return a list of ``(name, version, category)``.
 """
 
+import importlib.util
 import os
 import sys
 import warnings
@@ -24,25 +27,8 @@ from cli.ui import console, THEME, print_info, print_warn, print_error, make_tab
 # Optional backends — detected once at import time
 # ---------------------------------------------------------------------------
 
-_WAPPALYZER = None  # instance-like callable returning {tech: {...}}
-_WAPPALYZER_FLAVOUR = None  # 'python-Wappalyzer' | 'wappalyzer'
-
-try:  # Preferred: python-Wappalyzer (Wappalyzer + WebPage)
-    # The library warns about its pkg_resources import and its own signature
-    # regexes; this module loads at startup, so that would print on every run.
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        from Wappalyzer import Wappalyzer, WebPage  # type: ignore
-        _WAPPALYZER = Wappalyzer.latest()
-    _WAPPALYZER_FLAVOUR = "python-Wappalyzer"
-except Exception:
-    try:  # Alternative: wappalyzer (newer fork)
-        import wappalyzer as _wa  # type: ignore
-        _WAPPALYZER = _wa
-        _WAPPALYZER_FLAVOUR = "wappalyzer"
-    except Exception:
-        _WAPPALYZER = None
-        _WAPPALYZER_FLAVOUR = None
+# wappalyzer pulls in Playwright, so it is imported only when a scan runs.
+_HAS_WAPPALYZER = importlib.util.find_spec("wappalyzer") is not None
 
 try:
     # On import, webtech creates its data folder but not the parent folders,
@@ -69,57 +55,57 @@ _HEADERS = {
 # Detection backends
 # ---------------------------------------------------------------------------
 
-def _detect_wappalyzer(url: str) -> list[tuple[str, str, str]]:
-    """Fingerprint via python-Wappalyzer."""
-    if _WAPPALYZER_FLAVOUR == "python-Wappalyzer":
-        try:
-            # WebPage.new_from_url() cannot send custom headers, so fetch the page
-            # here to keep the browser User-Agent. Verify TLS by default and only
-            # fall back to unverified when the certificate check itself fails.
-            try:
-                response = requests.get(url, headers=_HEADERS, timeout=12, verify=True)
-            except requests.exceptions.SSLError:
-                print_warn(f"TLS verification failed for {url} — retrying without certificate check.")
-                response = requests.get(url, headers=_HEADERS, timeout=12, verify=False)
-            webpage = WebPage.new_from_response(response)
-        except Exception as e:
-            print_warn(f"Wappalyzer fetch error: {e}")
-            return []
-        try:
-            tech = _WAPPALYZER.analyze_with_versions_and_categories(webpage)
-        except Exception:
-            # Older API
-            raw = _WAPPALYZER.analyze(webpage)
-            return [(name, "", "") for name in raw]
+def _tls_check(url: str) -> None:
+    """
+    Warns when *url* fails certificate verification. The wappalyzer package
+    turns verification off in every mode, so this is the only check the scan
+    gets; the scan itself goes ahead either way.
+    """
+    if not url.lower().startswith("https://"):
+        return
+    try:
+        requests.head(url, headers=_HEADERS, timeout=12, allow_redirects=True, verify=True)
+    except requests.exceptions.SSLError:
+        print_warn(f"TLS verification failed for {url} — the scan continues "
+                   "without certificate checks.")
+    except requests.exceptions.RequestException:
+        pass
 
-        out: list[tuple[str, str, str]] = []
-        for name, meta in tech.items():
-            versions = (meta or {}).get("versions") or []
-            cats = (meta or {}).get("categories") or []
-            version = versions[0] if versions else ""
-            cat_names = [c["name"] if isinstance(c, dict) else str(c) for c in cats]
-            out.append((name, version, ", ".join(cat_names)))
-        return out
 
-    if _WAPPALYZER_FLAVOUR == "wappalyzer":
-        try:
-            result = _WAPPALYZER.analyze(url)  # type: ignore[attr-defined]
-        except Exception as e:
-            print_warn(f"Wappalyzer fetch error: {e}")
-            return []
-        # The newer package returns {url: {tech: {version, categories}}}
-        out: list[tuple[str, str, str]] = []
-        payload = result.get(url) if isinstance(result, dict) and url in result else result
-        if isinstance(payload, dict):
-            for name, meta in payload.items():
-                meta = meta or {}
-                version = meta.get("version") or ""
-                cats = meta.get("categories") or meta.get("category") or []
-                if isinstance(cats, str):
-                    cats = [cats]
-                out.append((name, str(version), ", ".join(str(c) for c in cats)))
-        return out
-    return []
+def _wappalyzer_scan(url: str, mode: str) -> list[tuple[str, str, str]]:
+    """Runs one wappalyzer scan mode and returns ``(name, version, category)`` rows."""
+    import urllib3
+    import wappalyzer
+
+    with warnings.catch_warnings():
+        # The package requests pages with verify=False; _tls_check reports that once.
+        warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
+        result = wappalyzer.analyze(url, scan_type=mode, timeout=30) or {}
+    # Results are keyed by URL, the final one after redirects when it differs.
+    payload = result.get(url) or (next(iter(result.values())) if result else {})
+    return [
+        (name, str((meta or {}).get("version") or ""),
+         ", ".join(str(c) for c in (meta or {}).get("categories") or []))
+        for name, meta in (payload or {}).items()
+    ]
+
+
+def _detect_wappalyzer(url: str) -> tuple[str, list[tuple[str, str, str]]]:
+    """
+    Fingerprints *url* with the browser scan, or the HTTP scan when no browser
+    can start. Returns the mode used and the technologies found.
+    """
+    _tls_check(url)
+    try:
+        return "full", _wappalyzer_scan(url, "full")
+    except Exception as e:
+        print_warn(f"Browser scan unavailable ({str(e).splitlines()[0][:120]}) — "
+                   "using the HTTP scan. `playwright install chromium` enables it.")
+    try:
+        return "balanced", _wappalyzer_scan(url, "balanced")
+    except Exception as e:
+        print_warn(f"Wappalyzer scan failed: {e}")
+        return "balanced", []
 
 
 def _detect_webtech(url: str) -> list[tuple[str, str, str]]:
@@ -212,10 +198,10 @@ def detect_technologies(url: str) -> tuple[str, list[tuple[str, str, str]]]:
     Returns a tuple ``(backend_name, technologies)`` where ``technologies`` is
     a list of ``(name, version, category)`` entries.
     """
-    if _WAPPALYZER:
-        techs = _detect_wappalyzer(url)
+    if _HAS_WAPPALYZER:
+        mode, techs = _detect_wappalyzer(url)
         if techs:
-            return (f"Wappalyzer ({_WAPPALYZER_FLAVOUR})", techs)
+            return (f"Wappalyzer ({mode})", techs)
 
     if _HAS_WEBTECH:
         techs = _detect_webtech(url)
@@ -230,9 +216,9 @@ def tech_scan(url: str) -> tuple[str, list[tuple[str, str, str]]]:
     Fingerprints a URL, renders the result as a styled Rich table, and returns
     what :func:`detect_technologies` found.
     """
-    if not (_WAPPALYZER or _HAS_WEBTECH):
+    if not (_HAS_WAPPALYZER or _HAS_WEBTECH):
         print_error("No fingerprinting backend available. "
-                    "Install one of: 'python-Wappalyzer', 'wappalyzer', or 'webtech'.")
+                    "Install one of: 'wappalyzer' or 'webtech'.")
         return ("none", [])
 
     print_info(f"Scanning technology stack: {url}")

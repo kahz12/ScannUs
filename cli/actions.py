@@ -274,7 +274,7 @@ def do_query_planner(goal: str | None = None) -> dict | None:
     Returns:
         The investigation dict, or None if it could not start.
     """
-    from cli.menus import select_ia_agent
+    from cli.menus import provider_switcher, select_ia_agent
     from cli.ui import ask, confirm, header_bar, panel
 
     ia_agent = select_ia_agent()
@@ -290,7 +290,8 @@ def do_query_planner(goal: str | None = None) -> dict | None:
 
     ask_each_step = confirm("Ask before each step?", default=True)
     approve_step = (lambda step: confirm("Run this step?", default=True)) if ask_each_step else None
-    investigation = ia_agent.investigate(goal, confirm_step=approve_step)
+    investigation = ia_agent.investigate(goal, confirm_step=approve_step,
+                                         switch_provider=provider_switcher(ia_agent))
 
     state.CURRENT_CASE["search_params"] = {"type": "plan", "value": goal}
     state.CURRENT_CASE["investigation"] = investigation

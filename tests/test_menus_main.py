@@ -75,11 +75,31 @@ class TestSelectAgent:
     def test_ollama_needs_its_daemon(self, tui, monkeypatch, reachable):
         monkeypatch.setattr("core.providers.ollama_provider.OllamaGenerator._ping",
                             lambda self: reachable)
+        monkeypatch.setattr("core.providers.ollama_provider.OllamaGenerator.installed_models",
+                            lambda self: ["llama3:latest"])
         tui.script("ollama")
 
         agent = menus.select_ia_agent()
 
         assert (agent is not None) is reachable
+
+    @pytest.mark.parametrize("installed, model, message", [
+        (["qwen2.5:3b"], "qwen2.5:3b", "Model 'llama3' is not pulled; using 'qwen2.5:3b'"),
+        (["llama3:latest", "qwen2.5:3b"], "llama3", ""),
+        ([], None, "Ollama has no model yet. Pull one with `ollama pull llama3`"),
+    ])
+    def test_ollama_uses_a_pulled_model(self, tui, monkeypatch, flat, installed, model, message):
+        monkeypatch.delenv("OLLAMA_MODEL", raising=False)
+        monkeypatch.setattr("core.providers.ollama_provider.OllamaGenerator._ping",
+                            lambda self: True)
+        monkeypatch.setattr("core.providers.ollama_provider.OllamaGenerator.installed_models",
+                            lambda self: installed)
+        tui.script("ollama")
+
+        agent = menus.select_ia_agent()
+
+        assert (agent.generator.model_name if agent else None) == model
+        assert message in flat()
 
     def test_ollama_that_cannot_start_gives_no_agent(self, tui, monkeypatch, flat):
         def broken(*args, **kwargs):
@@ -487,3 +507,65 @@ class TestSingleTargetTools:
 
         assert message in flat()
         assert offer.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Another provider when the planner's model gives up
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def providers(monkeypatch):
+    """Gemini and OpenAI keys set, Claude's missing, Ollama with one pulled model."""
+    for name in ("GOOGLE_API_KEY_FOR_GEMINI", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+                 "OLLAMA_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY_FOR_GEMINI", "key")
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    monkeypatch.setattr("openai.OpenAI", lambda timeout: SimpleNamespace())
+    holder = SimpleNamespace(models=["qwen2.5:3b"])
+    monkeypatch.setattr("core.providers.ollama_provider.OllamaGenerator.installed_models",
+                        lambda self: holder.models)
+    return holder
+
+
+def gemini_agent():
+    from core.providers import GeminiGenerator
+    return SimpleNamespace(generator=GeminiGenerator())
+
+
+class TestProviderSwitcher:
+    def test_offers_each_other_provider_once(self, tui, providers, flat):
+        switch = menus.provider_switcher(gemini_agent())
+        tui.script("ollama", "op")
+
+        first = switch('the model replied without choosing a tool: "I cannot help"')
+        second = switch("the model gave no usable reply")
+
+        assert (type(first).__name__, first.model_name) == ("OllamaGenerator", "qwen2.5:3b")
+        assert type(second).__name__ == "OpenAIGenerator"
+        assert [values for _, values in tui.menus] == [["op", "ollama", "stop"], ["op", "stop"]]
+        out = flat()
+        assert "could not plan the next step" in out and "Continuing with Ollama" in out
+
+    def test_nothing_left_to_offer(self, tui, providers, monkeypatch):
+        monkeypatch.delenv("OPENAI_API_KEY")
+        providers.models = []
+
+        assert menus.provider_switcher(gemini_agent())("the model gave no usable reply") is None
+        assert tui.menus == []
+
+    @pytest.mark.parametrize("answer", ["stop", None])
+    def test_user_can_stop(self, tui, providers, answer):
+        tui.script(answer)
+
+        assert menus.provider_switcher(gemini_agent())("the model gave no usable reply") is None
+
+    def test_provider_that_cannot_start(self, tui, providers, monkeypatch, flat):
+        def broken(timeout):
+            raise RuntimeError("bad key")
+
+        monkeypatch.setattr("openai.OpenAI", broken)
+        tui.script("op")
+
+        assert menus.provider_switcher(gemini_agent())("the model gave no usable reply") is None
+        assert "Could not start that provider: bad key" in flat()

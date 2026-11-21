@@ -50,9 +50,8 @@ openpyxl==3.1.5                  # XLSX workbook properties + Excel export
 exifread==3.5.1                  # image EXIF tags
 
 # --- Web fingerprinting ---
-python-Wappalyzer==0.3.1         # tech fingerprinting (preferred)
+wappalyzer==2.0.4                # tech fingerprinting (preferred); browser scan via Playwright
 webtech==1.3.4                   # tech fingerprinting (fallback)
-setuptools<82                    # python-Wappalyzer imports pkg_resources, gone from newer releases
 
 # --- PII detection (optional) ---
 # It also needs a language model: python -m spacy download en_core_web_lg

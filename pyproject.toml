@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scannus"
-version = "0.1.0"
+version = "0.2.0"
 description = "Advanced OSINT & Web Intelligence Framework"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -76,6 +76,13 @@ ignore = ["E701", "E402", "E731"]
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-ra"
+# A deprecated API used from ScannUs's own packages fails the run, so it is
+# replaced before a release removes it. Warnings raised inside third-party
+# code are not matched: the module is the one the warning points at.
+filterwarnings = [
+    'error::DeprecationWarning:(analysis|cli|core|search|utils|main)(\.|$)',
+    'error::PendingDeprecationWarning:(analysis|cli|core|search|utils|main)(\.|$)',
+]
 
 # ---------------------------------------------------------------------------
 # Coverage — measured by `pytest --cov` (CI runs it on one Python version)

@@ -11,12 +11,15 @@ Where this fits in the ScannUs OSINT chain:
   - email_enum tells you where the email is currently **registered** (live
     services). The two are complementary, not redundant.
 
-Backend invocation: subprocess against the ``holehe`` CLI, mirroring the
-pattern in :mod:`search.username_enum` for consistency. Results are
-unified into a stable schema, rendered as a Rich table, persisted as a
-JSON report to ``DIR_REPORTS``, and cached in the persistent SQLite cache
-under the ``email_enum`` namespace (12h TTL) so repeat investigations on
-the same address are instant.
+Backend invocation: Holehe runs in-process. ScannUs imports its service
+checks and awaits them with Holehe's own ``launch_module`` under trio, so
+the ``holehe`` command line never starts. That command line runs
+``pip3 install --upgrade holehe`` whenever PyPI has a newer release, which
+would replace the version pinned in requirements.txt. Results are unified
+into a stable schema, rendered as a Rich table, persisted as a JSON report
+to ``DIR_REPORTS``, and cached in the persistent SQLite cache under the
+``email_enum`` namespace (12h TTL) so repeat investigations on the same
+address are instant.
 
 Every service ends up ``claimed``, ``available`` or ``unchecked``. Holehe
 reports a rate limit and a failed request the same way, so ``unchecked``
@@ -27,13 +30,11 @@ Public API:
   email_enum(email, only_used=True, save_json=True) -> list[dict] | None
 """
 
-import os
-import csv
+import importlib.util
 import json
-import shutil
-import subprocess
-import sys
-import tempfile
+import logging
+import os
+from contextlib import contextmanager
 
 from cli.ui import (
     console, THEME,
@@ -48,22 +49,11 @@ from core.throttle import throttled
 # Backend detection (resolved at import time)
 # ---------------------------------------------------------------------------
 
-_HOLEHE_BIN = (
-    shutil.which("holehe")
-    or shutil.which("holehe", path=os.path.dirname(sys.executable))
-)
-HOLEHE_AVAILABLE = _HOLEHE_BIN is not None
+HOLEHE_AVAILABLE = importlib.util.find_spec("holehe") is not None
 
-
-# Holehe CSV columns (from holehe/core.py module output keys):
-#   name · domain · method · frequent_rate_limit · rateLimit · exists ·
-#   emailrecovery · phoneNumber · others
-# The "exists" and "rateLimit" fields are the strings "True" / "False".
-_FOUND_VALUES = {"true", "1", "yes"}
-
-# Holehe keeps its --timeout value as text and hands it to httpx, which then
-# rejects every request, so the flag is never passed and Holehe uses its own
-# 10-second limit per site. This bounds the whole run.
+# Seconds each request may take, the value Holehe's command line uses.
+_HOLEHE_REQUEST_TIMEOUT = 10
+# Seconds the whole run may take; checks still pending then count as unchecked.
 _HOLEHE_RUN_TIMEOUT = 1200
 
 
@@ -71,69 +61,121 @@ _HOLEHE_RUN_TIMEOUT = 1200
 # Holehe backend
 # ---------------------------------------------------------------------------
 
+def _holehe_checks() -> list:
+    """Every Holehe service check, as the coroutine functions its command line runs."""
+    from holehe.core import get_functions, import_submodules
+    return get_functions(import_submodules("holehe.modules"))
+
+
+async def _holehe_run_checks(email: str, checks: list) -> list[dict]:
+    """
+    Awaits every check concurrently, as Holehe's command line does, and
+    returns the rows they appended before ``_HOLEHE_RUN_TIMEOUT``.
+    """
+    import httpx
+    import trio
+    from holehe.core import launch_module
+
+    rows: list[dict] = []
+
+    async def run(check) -> None:
+        # launch_module turns a check that raises into a rate-limited row, but
+        # it raises itself when the service is missing from its domain table.
+        # In a trio nursery that would cancel every other check, so the check
+        # is left without a row instead and counts as unchecked.
+        try:
+            await launch_module(check, email, client, rows)
+        except Exception:
+            pass
+
+    client = httpx.AsyncClient(timeout=_HOLEHE_REQUEST_TIMEOUT)
+    try:
+        with trio.move_on_after(_HOLEHE_RUN_TIMEOUT):
+            async with trio.open_nursery() as nursery:
+                for check in checks:
+                    nursery.start_soon(run, check)
+    finally:
+        await client.aclose()
+    return rows
+
+
+def _one_row_per_service(rows: list[dict]) -> list[dict]:
+    """
+    Keeps one row per service, the most definite one: registered, then not
+    registered, then unchecked. A check can append more than one row; the
+    strava check records its failed token request and then the answer to its
+    second request.
+    """
+    def rank(row: dict) -> int:
+        if row.get("exists"):
+            return 0
+        return 2 if row.get("rateLimit") else 1
+
+    best: dict[str, dict] = {}
+    for row in rows:
+        name = row.get("name")
+        if name not in best or rank(row) < rank(best[name]):
+            best[name] = row
+    return list(best.values())
+
+
+@contextmanager
+def _quiet_page_decoding_logs():
+    """
+    Holds back BeautifulSoup's warnings while the checks parse service pages.
+    Nothing configures the root logger, so Python would print them on stderr,
+    in the middle of the TUI.
+    """
+    logger = logging.getLogger("bs4")
+    level = logger.level
+    logger.setLevel(logging.ERROR)
+    try:
+        yield
+    finally:
+        logger.setLevel(level)
+
+
+def _service_row(email: str, raw: dict) -> dict:
+    """One Holehe row in the schema shared with :mod:`search.username_enum`."""
+    claimed = bool(raw.get("exists"))
+    unchecked = not claimed and bool(raw.get("rateLimit"))
+    return {
+        "service":        raw.get("name") or "?",
+        "domain":         raw.get("domain") or "",
+        "email":          email,
+        "status":         "claimed" if claimed else "unchecked" if unchecked else "available",
+        "email_recovery": str(raw.get("emailrecovery") or "").strip(),
+        "phone_number":   str(raw.get("phoneNumber") or "").strip(),
+        "rate_limited":   unchecked,
+        "others":         str(raw.get("others") or "").strip(),
+    }
+
+
 @throttled(namespace="holehe")
 def _run_holehe(email: str) -> list[dict]:
-    """Run holehe and return one result dict per service it probed.
+    """Run every Holehe check on *email* and return one result dict per service.
 
-    Holehe's ``-C/--csv`` flag dumps the CSV into the process cwd with no
-    way to override the path, so we run inside a temp directory and scan
-    it for the produced file.
+    A check that left no row is reported as unchecked, since its answer is
+    unknown: it had not finished when the run timed out, or it returned
+    without appending one, as the xnxx check does on some answers.
 
     Rate-limited via the shared ``holehe`` token bucket. Note this sits
     *inside* the cache lookup (see ``enumerate_email``), so a cache hit skips
-    the bucket entirely — only real subprocess launches are throttled.
+    the bucket entirely — only real runs are throttled.
     """
-    with tempfile.TemporaryDirectory() as tmp:
-        cmd = [_HOLEHE_BIN, email, "--csv", "--no-color", "--no-clear"]
+    import trio
 
-        try:
-            subprocess.run(
-                cmd,
-                capture_output=True, text=True,
-                cwd=tmp,
-                timeout=_HOLEHE_RUN_TIMEOUT,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            print_error("Holehe execution timed out.")
-            return []
-        except FileNotFoundError:
-            print_error("Holehe binary disappeared mid-run.")
-            return []
-
-        # Holehe names the file after the email (e.g. "user@example.com.csv");
-        # the exact format has shifted across releases, so just scan the dir.
-        csv_path = None
-        for fn in os.listdir(tmp):
-            if fn.endswith(".csv"):
-                csv_path = os.path.join(tmp, fn)
-                break
-        if not csv_path or not os.path.isfile(csv_path):
-            return []
-
-        results: list[dict] = []
-        with open(csv_path, newline="", encoding="utf-8", errors="ignore") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                claimed = (row.get("exists") or "").strip().lower() in _FOUND_VALUES
-                unchecked = not claimed and (
-                    (row.get("rateLimit") or "").strip().lower() in _FOUND_VALUES
-                )
-
-                # Normalise to the same shape as username_enum so downstream
-                # callers can treat "service presence" results uniformly.
-                results.append({
-                    "service":        row.get("name") or "?",
-                    "domain":         row.get("domain") or "",
-                    "email":          email,
-                    "status":         ("claimed" if claimed
-                                       else "unchecked" if unchecked else "available"),
-                    "email_recovery": (row.get("emailrecovery") or "").strip(),
-                    "phone_number":   (row.get("phoneNumber") or "").strip(),
-                    "rate_limited":   unchecked,
-                    "others":         (row.get("others") or "").strip(),
-                })
-        return results
+    try:
+        checks = _holehe_checks()
+        with _quiet_page_decoding_logs():
+            raw = trio.run(_holehe_run_checks, email, checks)
+    except Exception as e:
+        print_error(f"Holehe could not run: {e}")
+        return []
+    answered = {row.get("name") for row in raw}
+    raw += [{"name": check.__name__, "rateLimit": True}
+            for check in checks if check.__name__ not in answered]
+    return [_service_row(email, row) for row in _one_row_per_service(raw)]
 
 
 # ---------------------------------------------------------------------------

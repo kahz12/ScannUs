@@ -17,7 +17,7 @@ Providers:
 
 import json
 import re
-from typing import Callable
+from typing import Any, Callable
 
 from rich.markup import escape
 
@@ -59,6 +59,16 @@ _FILE_SUFFIXES = frozenset({
 })
 
 
+# Stop reasons that mean the model gave up, not that the investigation ended.
+_NO_REPLY = "the model gave no usable reply"
+_DECLINED = "the model replied without choosing a tool"
+
+
+def _model_gave_up(reason: str) -> bool:
+    """True when *reason* says the model declined or did not answer."""
+    return reason == _NO_REPLY or reason.startswith(_DECLINED)
+
+
 _SIMILAR_QUERY = 0.8   # share of words two queries hold in common to count as a repeat
 
 
@@ -92,6 +102,54 @@ def _similar_search(step: PlanStep, observations: list[dict]) -> dict | None:
     return None
 
 
+# Contacts written in a report. A handle is an @ not preceded by a word
+# character, so the @ inside an email address is not read as one.
+_REPORT_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}")
+_REPORT_HANDLE_RE = re.compile(r"(?<![\w.@/])@([A-Za-z0-9_](?:[A-Za-z0-9_.]{0,28}[A-Za-z0-9_])?)")
+
+
+def _source_text(goal: str, observations: list[dict]) -> str:
+    """
+    The goal and everything the tools returned, as one text. Step arguments
+    are left out because the model wrote them.
+    """
+    sources = [goal]
+    for o in observations:
+        sources.append(o.get("summary") or "")
+        if o.get("data") is not None:
+            sources.append(json.dumps(o["data"], ensure_ascii=False, default=str))
+    return "\n".join(sources)
+
+
+def _unsourced_contacts(report: str, goal: str, observations: list[dict]) -> list[str]:
+    """
+    Email addresses, phone numbers and @handles the report names that appear
+    neither in the goal nor in any tool result. For an investigation about a
+    person these are the riskiest values to invent.
+
+    Phone numbers are compared in E.164 form, so a number written
+    differently in the report and in a result still counts as found. A number
+    written without a country code can be valid in several countries; it
+    counts as found when any of those readings is.
+    """
+    from search.extractors.pii import _phones_by_e164
+
+    source = _source_text(goal, observations)
+    lowered = source.lower()
+    unsourced = [email for email in dict.fromkeys(m.lower() for m in _REPORT_EMAIL_RE.findall(report))
+                 if email not in lowered]
+    known_phones = set(_phones_by_e164(source))
+    readings: dict[str, set[str]] = {}
+    for canonical, written in _phones_by_e164(report).items():
+        readings.setdefault(written, set()).add(canonical)
+    unsourced += [written for written, canonicals in readings.items()
+                  if not canonicals & known_phones]
+    for handle in dict.fromkeys(_REPORT_HANDLE_RE.findall(report)):
+        if not re.search(r"(?<![\w.])" + re.escape(handle.lower()) + r"(?!\w)", lowered):
+            unsourced.append(f"@{handle}")
+    return unsourced
+
+
 def _unsourced_hosts(report: str, goal: str, observations: list[dict]) -> list[str]:
     """
     Domains the report names that appear neither in the goal nor in any tool
@@ -101,12 +159,7 @@ def _unsourced_hosts(report: str, goal: str, observations: list[dict]) -> list[s
     A domain counts as found when it appears as a whole host or as the parent
     of one, so ``mozilla.org`` is found in ``wiki.mozilla.org``.
     """
-    sources = [goal]
-    for o in observations:
-        sources.append(o.get("summary") or "")
-        if o.get("data") is not None:
-            sources.append(json.dumps(o["data"], ensure_ascii=False, default=str))
-    source_text = "\n".join(sources).lower()
+    source_text = _source_text(goal, observations).lower()
 
     unsourced: list[str] = []
     for match in _REPORT_HOST_RE.finditer(report):
@@ -278,15 +331,15 @@ User description: "{description}"
             if not reply:
                 # The provider already retried transient failures internally;
                 # stop immediately rather than multiplying failed API calls.
-                return None, "the model gave no usable reply"
+                return None, _NO_REPLY
             parsed = self._parse_plan_json(reply)
             if isinstance(parsed, dict):
                 break
         else:
             if reply:
                 first_line = reply.strip().splitlines()[0]
-                return None, f'the model replied without choosing a tool: "{_truncate(first_line, 160)}"'
-            return None, "the model gave no usable reply"
+                return None, f'{_DECLINED}: "{_truncate(first_line, 160)}"'
+            return None, _NO_REPLY
 
         if parsed.get("finish") or not parsed.get("tool"):
             return None, str(parsed.get("rationale") or "the model finished the investigation")
@@ -326,6 +379,7 @@ User description: "{description}"
         *,
         confirm_step: Callable[[PlanStep], bool] | None = None,
         max_steps: int = MAX_STEPS,
+        switch_provider: Callable[[str], Any] | None = None,
     ) -> dict:
         """
         Runs an investigation: the model picks a tool, the tool runs, and its
@@ -336,6 +390,10 @@ User description: "{description}"
             goal:         Natural-language description of what to investigate.
             confirm_step: Called before each tool call; False skips that call.
             max_steps:    Maximum number of steps.
+            switch_provider: Called with the stop reason when the model
+                          declines a step or does not answer. It returns
+                          another generator to ask the same step again, the
+                          earlier steps kept, or None to stop.
 
         Returns:
             ``{"goal", "steps", "stopped_because", "report"}``. Each step holds
@@ -348,6 +406,12 @@ User description: "{description}"
 
         for number in range(1, max_steps + 1):
             step, reason = self.next_step(goal, observations)
+            while step is None and switch_provider and _model_gave_up(reason):
+                generator = switch_provider(reason)
+                if generator is None:
+                    break
+                self.generator = generator
+                step, reason = self.next_step(goal, observations)
             if step is None:
                 stopped_because = reason
                 break
@@ -402,8 +466,9 @@ User description: "{description}"
         """
         Asks the model for the final report, or lists the steps if it cannot.
 
-        Domains the report names without any step result behind them are
-        listed at the end, so the reader checks them before relying on them.
+        Domains, email addresses, phone numbers and @handles the report names
+        without any step result behind them are listed at the end, so the
+        reader checks them before relying on them.
         """
         if not observations:
             return self._plain_report(goal, observations, stopped_because)
@@ -411,7 +476,8 @@ User description: "{description}"
         report = self._ask_model(user_prompt, system=system)
         if not report:
             return self._plain_report(goal, observations, stopped_because)
-        unsourced = _unsourced_hosts(report, goal, observations)
+        unsourced = (_unsourced_hosts(report, goal, observations)
+                     + _unsourced_contacts(report, goal, observations))
         if unsourced:
             report += ("\n\n---\n\n**Not found in any step result** — check before relying "
                        "on them: " + ", ".join(f"`{host}`" for host in unsourced))

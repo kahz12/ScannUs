@@ -37,6 +37,30 @@ class OllamaGenerator:
         import requests as _requests
         self._requests = _requests
 
+    def installed_models(self) -> list[str]:
+        """Names of the models the daemon has pulled, or [] when it does not answer."""
+        try:
+            r = self._requests.get(f"{self.host}/api/tags", timeout=3)
+            if r.status_code != 200:
+                return []
+            return [m["name"] for m in r.json().get("models", []) if m.get("name")]
+        except Exception:
+            return []
+
+    def use_installed_model(self) -> bool:
+        """
+        Points the generator at a model the daemon has pulled: the configured
+        one when present (``llama3`` matches ``llama3:latest``), otherwise the
+        first pulled model. Returns False when no model is pulled.
+        """
+        installed = self.installed_models()
+        if not installed:
+            return False
+        configured = self.model_name
+        if not any(name == configured or name == f"{configured}:latest" for name in installed):
+            self.model_name = installed[0]
+        return True
+
     def _ping(self) -> bool:
         """Quick health check; returns True if the daemon answers ``/api/tags``."""
         try:
