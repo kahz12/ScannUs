@@ -103,6 +103,15 @@ def main():
         getattr(args, "phone_osint", None),
         getattr(args, "plan", None),
         args.media_scrape,
+        getattr(args, "vision_ingest", None),
+        getattr(args, "vision_process", False),
+        getattr(args, "vision_search_text", None),
+        getattr(args, "vision_search_image", None),
+        getattr(args, "vision_search_face", None),
+        getattr(args, "vision_web_search", None),
+        getattr(args, "vision_clusters", False),
+        getattr(args, "vision_report", None),
+        getattr(args, "vision_pull_models", False),
         args.load_case,
         getattr(args, "list_cases", False),
         getattr(args, "delete_case", None),
@@ -276,8 +285,221 @@ def main():
 
     # Route: Media scraping from a target URL
     if args.media_scrape:
-        zip_file_name = "downloaded_media.zip"
-        sys.exit(0 if download_media(args.media_scrape, zip_file_name) else 1)
+        want_zip = bool(getattr(args, "zip", False))
+        zip_file_name = "downloaded_media.zip" if want_zip else None
+        sys.exit(
+            0
+            if download_media(
+                args.media_scrape,
+                zip_file_name,
+                persist_store=True,
+                create_zip=want_zip,
+                index_vision=bool(getattr(args, "index_vision", False)),
+                case_name=getattr(args, "vision_case", "") or "",
+            )
+            else 1
+        )
+
+    # Route: Local-first Visual Intelligence commands
+    if any([
+        getattr(args, "vision_pull_models", False),
+        getattr(args, "vision_ingest", None),
+        getattr(args, "vision_process", False),
+        getattr(args, "vision_search_text", None),
+        getattr(args, "vision_search_image", None),
+        getattr(args, "vision_search_face", None),
+        getattr(args, "vision_web_search", None),
+        getattr(args, "vision_associates", None),
+        getattr(args, "vision_compare", None),
+        getattr(args, "vision_crawl_domain", None),
+        getattr(args, "vision_crawl_rss", None),
+        getattr(args, "vision_watch_add", None),
+        getattr(args, "vision_watch_list", False),
+        getattr(args, "vision_watch_remove", None) is not None,
+        getattr(args, "vision_watch_review", None),
+        getattr(args, "vision_cluster_label", None),
+        getattr(args, "vision_cluster_merge", None),
+        getattr(args, "vision_cluster_exclude", None) is not None,
+        getattr(args, "vision_dupes", False),
+        getattr(args, "vision_prune", False),
+        getattr(args, "vision_merge", None),
+        getattr(args, "vision_clusters", False),
+        getattr(args, "vision_report", None),
+    ]):
+        from analysis.vision.cli_actions import (
+            build_vision_config,
+            run_vision_associates,
+            run_vision_cluster_curation,
+            run_vision_clusters,
+            run_vision_compare,
+            run_vision_crawl_domain,
+            run_vision_crawl_rss,
+            run_vision_dupes,
+            run_vision_ingest,
+            run_vision_merge,
+            run_vision_process,
+            run_vision_prune,
+            run_vision_pull_models,
+            run_vision_report,
+            run_vision_search_face,
+            run_vision_search_image,
+            run_vision_search_text,
+            run_vision_watch_add,
+            run_vision_watch_list,
+            run_vision_watch_remove,
+            run_vision_watch_review,
+            run_vision_web_search,
+        )
+
+        vcfg = build_vision_config(
+            enable_clip=not getattr(args, "no_clip", False),
+            enable_faces=not getattr(args, "no_faces", False),
+            det_size=getattr(args, "det_size", 640),
+            face_profile=getattr(args, "face_profile", "fast"),
+        )
+        vcase = getattr(args, "vision_case", "") or ""
+        ok = True
+        web_report_handled = False
+        if getattr(args, "vision_pull_models", False):
+            ok = run_vision_pull_models(
+                config=vcfg,
+                include_high_precision=(vcfg.face_profile == "high_precision"),
+                include_clip=vcfg.enable_clip,
+            ) and ok
+        if getattr(args, "vision_ingest", None):
+            ok = run_vision_ingest(
+                args.vision_ingest,
+                config=vcfg,
+                case_name=vcase,
+                process=not getattr(args, "vision_process", False),
+            ) and ok
+        if getattr(args, "vision_process", False):
+            ok = run_vision_process(config=vcfg) and ok
+        if getattr(args, "vision_search_text", None):
+            ok = run_vision_search_text(args.vision_search_text, config=vcfg, case_name=vcase) and ok
+        if getattr(args, "vision_search_image", None):
+            ok = run_vision_search_image(args.vision_search_image, config=vcfg, case_name=vcase) and ok
+        if getattr(args, "vision_search_face", None):
+            ok = run_vision_search_face(args.vision_search_face, config=vcfg, case_name=vcase) and ok
+        if getattr(args, "vision_web_search", None):
+            wrep = run_vision_web_search(
+                args.vision_web_search,
+                hint=getattr(args, "vision_hint", "") or "",
+                max_probes=getattr(args, "vision_max_probes", 3),
+                report_file=getattr(args, "vision_report", "") or "",
+                config=vcfg,
+                case_name=vcase,
+            )
+            web_report_handled = bool(getattr(args, "vision_report", None))
+            ok = (wrep is not None) and ok
+            if wrep is not None and args.json:
+                export_report_json(wrep, args.json)
+            if wrep is not None and args.save_case and not save_case_as(args.save_case):
+                ok = False
+        if getattr(args, "vision_associates", None):
+            arep = run_vision_associates(
+                args.vision_associates,
+                config=vcfg,
+                case_name=vcase,
+                report_file=getattr(args, "vision_report", "") or "",
+            )
+            web_report_handled = web_report_handled or bool(getattr(args, "vision_report", None))
+            ok = (arep is not None) and ok
+            if arep is not None and args.json:
+                export_report_json(arep, args.json)
+        if getattr(args, "vision_compare", None):
+            img_a, img_b = args.vision_compare
+            crep = run_vision_compare(
+                img_a,
+                img_b,
+                config=vcfg,
+                report_file=getattr(args, "vision_report", "") or "",
+            )
+            web_report_handled = web_report_handled or bool(getattr(args, "vision_report", None))
+            ok = (crep is not None) and ok
+            if crep is not None and args.json:
+                export_report_json(crep, args.json)
+        if getattr(args, "vision_crawl_domain", None):
+            drep = run_vision_crawl_domain(
+                args.vision_crawl_domain,
+                target=getattr(args, "vision_target", "") or "",
+                max_depth=getattr(args, "vision_max_depth", 2),
+                max_pages=getattr(args, "vision_max_pages", 30),
+                include_subdomains=getattr(args, "include_subdomains", False),
+                ignore_robots=getattr(args, "ignore_robots", False),
+                report_file=getattr(args, "vision_report", "") or "",
+                config=vcfg,
+                case_name=vcase,
+            )
+            web_report_handled = web_report_handled or bool(getattr(args, "vision_report", None))
+            ok = (drep is not None) and ok
+            if drep is not None and args.json:
+                export_report_json(drep, args.json)
+        if getattr(args, "vision_crawl_rss", None):
+            rrep = run_vision_crawl_rss(
+                args.vision_crawl_rss,
+                target=getattr(args, "vision_target", "") or "",
+                report_file=getattr(args, "vision_report", "") or "",
+                config=vcfg,
+                case_name=vcase,
+            )
+            web_report_handled = web_report_handled or bool(getattr(args, "vision_report", None))
+            ok = (rrep is not None) and ok
+            if rrep is not None and args.json:
+                export_report_json(rrep, args.json)
+        if getattr(args, "vision_watch_add", None):
+            ok = (
+                run_vision_watch_add(
+                    args.vision_watch_add,
+                    label=getattr(args, "vision_watch_label", "") or "",
+                    config=vcfg,
+                ) is not None
+            ) and ok
+        if getattr(args, "vision_watch_remove", None) is not None:
+            ok = run_vision_watch_remove(int(args.vision_watch_remove), config=vcfg) and ok
+        if getattr(args, "vision_watch_review", None):
+            hid, dec = args.vision_watch_review
+            ok = run_vision_watch_review(int(hid), dec, config=vcfg) and ok
+        if getattr(args, "vision_watch_list", False):
+            wl_data = run_vision_watch_list(config=vcfg)
+            if args.json:
+                export_report_json(
+                    {"targets": [{k: v for k, v in t.items() if k != "centroid"} for t in wl_data["targets"]],
+                     "hits": wl_data["hits"]},
+                    args.json,
+                )
+        if any([
+            getattr(args, "vision_cluster_label", None),
+            getattr(args, "vision_cluster_merge", None),
+            getattr(args, "vision_cluster_exclude", None) is not None,
+        ]):
+            ok = run_vision_cluster_curation(
+                label_args=getattr(args, "vision_cluster_label", None),
+                merge_args=getattr(args, "vision_cluster_merge", None),
+                exclude_face_id=getattr(args, "vision_cluster_exclude", None),
+                config=vcfg,
+            ) and ok
+        if getattr(args, "vision_dupes", False):
+            dupes_rep = run_vision_dupes(
+                threshold=getattr(args, "pdq_threshold", "90%") or "90%",
+                dihedral=not getattr(args, "no_dihedral", False),
+                case_name=vcase,
+                report_file=getattr(args, "vision_report", "") or "",
+                config=vcfg,
+            )
+            web_report_handled = web_report_handled or bool(getattr(args, "vision_report", None))
+            ok = (dupes_rep is not None) and ok
+            if dupes_rep is not None and args.json:
+                export_report_json(dupes_rep, args.json)
+        if getattr(args, "vision_prune", False):
+            run_vision_prune(config=vcfg)
+        if getattr(args, "vision_merge", None):
+            ok = (run_vision_merge(args.vision_merge, config=vcfg) is not None) and ok
+        if getattr(args, "vision_clusters", False):
+            ok = run_vision_clusters(config=vcfg, case_name=vcase) and ok
+        if getattr(args, "vision_report", None) and not web_report_handled:
+            ok = run_vision_report(args.vision_report, config=vcfg, case_name=vcase) and ok
+        sys.exit(0 if ok else 1)
 
     # Route: Reload serialized state from previous investigations (no AI required;
     # AI-only actions prompt on demand inside the interactive views).

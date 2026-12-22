@@ -14,6 +14,10 @@ DIR_SCREENSHOTS = os.path.join(OUTPUT_DIR, "screenshots")
 DIR_GRAPHS      = os.path.join(OUTPUT_DIR, "graphs")
 DIR_CACHE       = os.path.join(OUTPUT_DIR, "cache")
 DIR_LOGS        = os.path.join(OUTPUT_DIR, "logs")
+DIR_VISION      = os.path.join(OUTPUT_DIR, "vision")
+DIR_VISION_CROPS = os.path.join(DIR_VISION, "crops")
+DIR_MEDIA_STORE = os.path.join(DIR_MEDIA, "store")
+DIR_MODELS      = os.path.join(DIR_CACHE, "models")
 
 
 def _make_private(path: str, mode: int) -> bool:
@@ -38,7 +42,7 @@ def init_directories():
     private = True
     for directory in [OUTPUT_DIR, DIR_CASES, DIR_DOWNLOADS,
                       DIR_MEDIA, DIR_REPORTS, DIR_SCREENSHOTS, DIR_GRAPHS,
-                      DIR_CACHE, DIR_LOGS]:
+                      DIR_CACHE, DIR_LOGS, DIR_VISION]:
         if not os.path.exists(directory):
             try:
                 os.makedirs(directory)
@@ -154,6 +158,12 @@ def env_config():
         print_success("Ollama host saved.")
     if _save_key("OLLAMA_MODEL", ollama_model):
         print_success("Ollama default model saved.")
+
+    print_section("SerpApi (Google Lens Reverse Search)")
+    if _save_key("SERPAPI_API_KEY",
+                 _prompt("SerpApi API KEY",
+                         "From serpapi.com — optional, enables Google Lens exact & visual web face search")):
+        print_success("SerpApi API Key saved.")
 
 
 def openai_config():

@@ -221,6 +221,7 @@ _MAIN_MENU_CHOICES = [
     ("AI Query Planner",       "planner",    "ReAct-style multi-tool plan"),
     ("Findings Hub",           "hub",        "Pivot discovered URLs/domains/emails onward"),
     ("Reverse Image Lookup",   "reverse",    "TinEye · Bing · Yandex · manual URLs"),
+    ("Visual Intelligence",    "vision",     "Local PDQ · Face biometrics · CLIP search · EXIF"),
     ("Web Technology Scan",    "tech",       "Tech stack fingerprinting"),
     ("Username Enumeration",   "user-enum",      "Sherlock · 400+ sites"),
     ("Identity Graph",         "identity-graph", "Deep alias & username-change correlation"),
@@ -241,6 +242,159 @@ _HIBP_CHOICES = [
     ("Check password",      "password", "Pwned Passwords k-anonymity (free, safe)"),
     ("Back",                "back",     ""),
 ]
+
+
+_VISION_CHOICES = [
+    ("Web face & photo hunt",      "web-hunt",   "Find where target faces/photos appear on the web"),
+    ("Compare two photos (1:1)",   "compare",    "PDQ Dihedral · ArcFace matrix · bounding boxes"),
+    ("Social associates",          "associates", "Who co-appears with a cluster/photo across events"),
+    ("Domain / RSS face crawl",    "crawl",      "Scan a website or RSS/Atom feed for target faces"),
+    ("Watchlist & curation",       "watchlist",  "Pin targets · review alerts · merge/exclude clusters"),
+    ("Find near-duplicates",       "dupes",      "Non-destructive PDQ + D4 mirror repost groups"),
+    ("Maintenance (prune / merge)", "maintain",  "Clean orphaned rows or merge external vision.db"),
+    ("Ingest file / folder / URL", "ingest",     "SHA-256 · EXIF · PDQ · Faces · CLIP"),
+    ("Semantic text search",       "text",     "CLIP natural-language search across local media"),
+    ("Biometric face search",      "face",     "Find matching faces (high / review required)"),
+    ("Hybrid image search",        "image",    "SHA-256 · PDQ · CLIP visual lookup"),
+    ("Face clusters",              "clusters", "List recurring persons across cases"),
+    ("Drain pending AI queues",    "process",  "Run Tier 3A Faces -> Tier 3B CLIP sequentially"),
+    ("Export HTML visual report",  "report",   "Offline auditable report in outputs/reports/"),
+    ("Status & capabilities",      "status",   "Counts · queues · installed vision extras"),
+    ("Pull & verify ONNX models",  "pull",     "Download SHA-256 verified weights"),
+    ("Back",                       "back",     ""),
+]
+
+
+def _run_vision_menu() -> None:
+    """Sub-menu for local-first Visual Intelligence workflows."""
+    from analysis.vision.cli_actions import (
+        run_vision_associates,
+        run_vision_cluster_curation,
+        run_vision_clusters,
+        run_vision_compare,
+        run_vision_crawl_domain,
+        run_vision_crawl_rss,
+        run_vision_dupes,
+        run_vision_ingest,
+        run_vision_merge,
+        run_vision_process,
+        run_vision_prune,
+        run_vision_pull_models,
+        run_vision_report,
+        run_vision_search_face,
+        run_vision_search_image,
+        run_vision_search_text,
+        run_vision_status,
+        run_vision_watch_add,
+        run_vision_watch_list,
+        run_vision_web_search,
+    )
+
+    while True:
+        header_bar("Visual Intelligence", "Local-first PDQ · Faces · CLIP · EXIF", glyph="👁")
+        action = select_menu("Pick a visual action", _VISION_CHOICES, default="web-hunt")
+        if action in (None, "back"):
+            break
+        case_name = (
+            state.CURRENT_CASE.get("name", "")
+            if isinstance(state.CURRENT_CASE, dict)
+            else ""
+        )
+        if action == "web-hunt":
+            target = ask("Photo path, folder, public URL, or cluster:<id>")
+            if not target:
+                print_error("Target cannot be empty.")
+                continue
+            hint = ask("Optional OSINT hint (name, @handle, domain — blank to skip)", default="")
+            rep = ask("HTML report filename (blank to skip)", default="web_face_hunt.html")
+            res = run_vision_web_search(
+                target, hint=hint or "", report_file=rep or "", include_hub=True, case_name=case_name
+            )
+            if res and (res.get("matches") or res.get("discovered_handles")):
+                _offer_hub()
+        elif action == "compare":
+            img_a = ask("First image path or public URL")
+            img_b = ask("Second image path or public URL")
+            if not img_a or not img_b:
+                print_error("Both images are required.")
+                continue
+            rep = ask("HTML report filename (blank to skip)", default="vision_compare.html")
+            run_vision_compare(img_a, img_b, report_file=rep or "")
+        elif action == "associates":
+            target = ask("Target cluster:<id> or reference photo path")
+            if not target:
+                print_error("Target cannot be empty.")
+                continue
+            rep = ask("HTML report filename (blank to skip)", default="vision_associates.html")
+            run_vision_associates(target, case_name=case_name, report_file=rep or "")
+        elif action == "crawl":
+            src = ask("Start domain URL or RSS/Atom feed URL/file")
+            if not src:
+                print_error("URL or feed path cannot be empty.")
+                continue
+            target = ask("Optional target photo/folder/cluster:<id> (blank = index mode)", default="")
+            if src.lower().endswith((".xml", ".rss", ".atom", ".txt")) or os.path.isfile(src):
+                run_vision_crawl_rss(src, target=target or "", case_name=case_name)
+            else:
+                run_vision_crawl_domain(src, target=target or "", case_name=case_name)
+        elif action == "watchlist":
+            run_vision_watch_list()
+            add_t = ask("Pin new target (cluster:<id> or path, blank to skip)", default="")
+            if add_t:
+                lbl = ask("Alias / label", default="")
+                run_vision_watch_add(add_t, label=lbl or "")
+            lbl_cid = ask("Optional cluster ID to rename (blank to skip)", default="")
+            if lbl_cid.isdigit():
+                new_lbl = ask("New cluster label")
+                if new_lbl:
+                    run_vision_cluster_curation(label_args=[lbl_cid, new_lbl])
+        elif action == "dupes":
+            thr = ask("PDQ threshold (% or bits, e.g. 90% or 25b)", default="90%") or "90%"
+            rep = ask("HTML report filename (blank to skip)", default="vision_dupes.html")
+            run_vision_dupes(threshold=thr, dihedral=True, case_name=case_name, report_file=rep or "")
+        elif action == "maintain":
+            if confirm("Prune orphaned vision.db rows for missing files?", default=True):
+                run_vision_prune()
+            ext_db = ask("Optional external vision.db path to merge (blank to skip)", default="")
+            if ext_db:
+                run_vision_merge(ext_db)
+        elif action == "ingest":
+            target = ask("Local path, folder, or image URL")
+            if not target:
+                print_error("Target cannot be empty.")
+                continue
+            run_now = confirm("Run neural face/CLIP workers after ingestion?", default=True)
+            run_vision_ingest(target, case_name=case_name, process=run_now)
+        elif action == "text":
+            q = ask("Visual description (e.g. 'red motorcycle', 'passport')")
+            if not q:
+                print_error("Query cannot be empty.")
+                continue
+            run_vision_search_text(q, case_name=case_name)
+        elif action == "face":
+            target = ask("Query face image path or URL")
+            if not target:
+                print_error("Target cannot be empty.")
+                continue
+            run_vision_search_face(target, case_name=case_name)
+        elif action == "image":
+            target = ask("Query image path or URL")
+            if not target:
+                print_error("Target cannot be empty.")
+                continue
+            run_vision_search_image(target, case_name=case_name)
+        elif action == "clusters":
+            run_vision_clusters(case_name=case_name)
+        elif action == "process":
+            run_vision_process()
+        elif action == "report":
+            fname = ask("Report filename", default="vision_report.html") or "vision_report.html"
+            run_vision_report(fname, case_name=case_name)
+        elif action == "status":
+            run_vision_status(case_name=case_name)
+        elif action == "pull":
+            high_prec = confirm("Also download high-precision ArcFace ResNet-50?", default=False)
+            run_vision_pull_models(include_high_precision=high_prec)
 
 
 def _run_hibp_menu() -> None:
@@ -620,6 +774,8 @@ def _run_main_choice(choice: str) -> None:
         header_bar("Reverse Image Lookup", "TinEye · Bing · Yandex · manual URLs")
         if do_reverse_image_search():
             _offer_hub()
+    elif choice == "vision":
+        _run_vision_menu()
     elif choice == "tech":
         _run_tech_scan()
     elif choice == "user-enum":

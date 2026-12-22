@@ -306,6 +306,50 @@ TOOL_CATALOG: dict[str, dict] = {
             "sha1": "str (required) — pre-computed 40-char SHA-1 hex",
         },
     },
+    # --- Local Visual Intelligence tools (read-only, privacy-preserving) -----
+    "vision_search_text": {
+        "desc": "Search locally indexed visual intelligence (scraped images & "
+                "video keyframes) by natural-language description using local "
+                "CLIP embeddings. Returns only redacted metadata digests — "
+                "no image bytes or biometric vectors leave the host.",
+        "args": {
+            "query":     "str (required) — visual description (e.g. 'passport', 'red motorcycle')",
+            "top_k":     "int — max results to return (1..20, default: 8)",
+            "case_name": "str — optional saved case filter",
+        },
+    },
+    "vision_case_summary": {
+        "desc": "Summarise locally indexed visual intelligence (media count, "
+                "recurring face clusters, GPS-tagged assets, queue status) "
+                "for a case or globally. Read-only, fully local.",
+        "args": {
+            "case_name": "str — optional case filter (blank for global summary)",
+        },
+    },
+    "vision_web_face_search": {
+        "desc": "Search the web for where a PUBLIC image URL's photo or face "
+                "appears online, then verify every candidate locally using "
+                "ArcFace biometrics + 256-bit PDQ to filter out false positives. "
+                "Accepts ONLY public http(s) URLs (never uploads local disk files).",
+        "args": {
+            "image_url": "str (required) — public http(s) URL of the target image/avatar",
+            "hint":      "str — optional name/handle/domain hint to broaden image discovery",
+            "case_name": "str — optional case tag for recorded sightings",
+        },
+    },
+    "vision_crawl_domain_faces": {
+        "desc": "Crawl a single public http(s) domain (respecting robots.txt, "
+                "sitemap.xml, and 14-day no-face cache) to hunt for a target "
+                "cluster:<id> or public reference image URL, returning only "
+                "redacted match digests.",
+        "args": {
+            "url":       "str (required) — public http(s) start URL of the domain",
+            "target":    "str — optional cluster:<id> or public http(s) reference image URL",
+            "max_depth": "int — max link depth (0..2, default: 1)",
+            "max_pages": "int — max pages to crawl (1..25, default: 15)",
+            "case_name": "str — optional saved case tag",
+        },
+    },
 }
 
 
@@ -1005,6 +1049,202 @@ def _dispatch_hibp_password(args: dict, ia_agent) -> dict:
     }
 
 
+def _dispatch_vision_search_text(args: dict, ia_agent) -> dict:
+    """Read-only local CLIP text-to-image search returning redacted metadata digests."""
+    query = (args.get("query") or "").strip()
+    if not query:
+        return {"status": "error", "summary": "vision_search_text: missing 'query'"}
+    try:
+        top_k = max(1, min(20, int(args.get("top_k") or 8)))
+    except (TypeError, ValueError):
+        top_k = 8
+    case_name = (args.get("case_name") or "").strip()
+    try:
+        from analysis.vision.pipeline import VisionPipeline
+        hits = VisionPipeline().search_text(query, top_k=top_k, case_name=case_name)
+    except ImportError:
+        return {
+            "status":  "error",
+            "summary": "vision_search_text: vision extras not installed (pip install -e '.[vision]')",
+        }
+    except Exception as e:
+        return {"status": "error", "summary": f"vision_search_text failed: {e}"}
+
+    digest = []
+    for h in hits:
+        sightings = h.get("sightings") or []
+        urls = [s["source_url"] for s in sightings if s.get("source_url")][:4]
+        handles = sorted({s["source_handle"] for s in sightings if s.get("source_handle")})
+        cases = sorted({s["case_name"] for s in sightings if s.get("case_name")})
+        timestamps = [s["timestamp_ms"] for s in sightings if s.get("timestamp_ms") is not None]
+        digest.append({
+            "media_id":     h["media_id"],
+            "similarity":   h["similarity"],
+            "source_urls":  urls,
+            "handles":      handles,
+            "cases":        cases,
+            "gps_present":  h.get("gps_lat") is not None and h.get("gps_lon") is not None,
+            "camera_model": h.get("camera_model"),
+            "timestamps_ms": timestamps[:4],
+        })
+    return {
+        "status":  "ok",
+        "summary": f"vision_search_text '{_truncate(query, 60)}': {len(digest)} match(es)",
+        "data":    {"query": query, "case_name": case_name, "matches": digest},
+    }
+
+
+def _dispatch_vision_case_summary(args: dict, ia_agent) -> dict:
+    """Read-only summary of locally indexed visual assets, clusters, and GPS media."""
+    case_name = (args.get("case_name") or "").strip()
+    try:
+        from analysis.vision.store import VisionStore
+        store = VisionStore()
+        stats = store.stats(case_name=case_name)
+        recurring = store.list_clusters(case_name=case_name, min_members=2)[:10]
+    except Exception as e:
+        return {"status": "error", "summary": f"vision_case_summary failed: {e}"}
+
+    cluster_digest = [
+        {
+            "cluster_id":   c["cluster_id"],
+            "label":        c["label"],
+            "member_count": c["member_count"],
+            "cases":        c["cases"],
+            "handles":      c["handles"],
+            "sample_urls":  c["sample_urls"][:4],
+        }
+        for c in recurring
+    ]
+    scope = case_name or "all cases"
+    summary = (
+        f"vision ({scope}): {stats['media_total']} media · {stats['faces_total']} face(s) · "
+        f"{stats['recurring_clusters']} recurring cluster(s) · {stats['gps_tagged_media']} GPS-tagged"
+    )
+    return {
+        "status":  "ok",
+        "summary": summary,
+        "data":    {"stats": stats, "recurring_clusters": cluster_digest},
+    }
+
+
+def _dispatch_vision_web_face_search(args: dict, ia_agent) -> dict:
+    """Web face search restricted to public http(s) URLs, returning redacted digests."""
+    image_url = (args.get("image_url") or args.get("url") or "").strip()
+    if not image_url:
+        return {"status": "error", "summary": "vision_web_face_search: missing 'image_url'"}
+    if not image_url.lower().startswith(("http://", "https://")):
+        return {
+            "status":  "error",
+            "summary": "vision_web_face_search: only public http(s) URLs are allowed in planner",
+        }
+    hint = (args.get("hint") or "").strip()
+    case_name = (args.get("case_name") or "").strip()
+    try:
+        from analysis.vision.pipeline import VisionPipeline
+        report = VisionPipeline().search_web_faces(
+            image_url,
+            hint=hint,
+            max_probes=1,
+            max_pages=15,
+            case_name=case_name,
+        )
+    except ImportError:
+        return {
+            "status":  "error",
+            "summary": "vision_web_face_search: vision extras not installed (pip install -e '.[vision]')",
+        }
+    except Exception as e:
+        return {"status": "error", "summary": f"vision_web_face_search failed: {e}"}
+
+    digest = [
+        {
+            "match_type":      m["match_type"],
+            "confidence":      m["confidence"],
+            "review_required": m["review_required"],
+            "similarity":      m["similarity"],
+            "pdq_distance":    m["pdq_distance"],
+            "page_url":        m["page_url"],
+            "engine":          m["engine"],
+            "platform":        m["platform"],
+            "handle":          m["handle"],
+        }
+        for m in (report.get("matches") or [])[:15]
+    ]
+    return {
+        "status":  "ok",
+        "summary": (
+            f"vision_web_face_search: {len(digest)} verified match(es) "
+            f"({report.get('discarded_false_positives', 0)} false positives discarded)"
+        ),
+        "data": {
+            "image_url":                 image_url,
+            "candidates_discovered":     report.get("candidates_discovered", 0),
+            "images_inspected":          report.get("images_inspected", 0),
+            "discarded_false_positives": report.get("discarded_false_positives", 0),
+            "discovered_handles":        report.get("discovered_handles") or [],
+            "matches":                   digest,
+        },
+    }
+
+
+def _dispatch_vision_crawl_domain_faces(args: dict, ia_agent) -> dict:
+    """Bounded domain visual crawl for planner (strictly public URLs, robots respected)."""
+    url = (args.get("url") or "").strip()
+    if not url or not url.lower().startswith(("http://", "https://")):
+        return {
+            "status":  "error",
+            "summary": "vision_crawl_domain_faces: 'url' must be a public http(s) URL",
+        }
+    target = (args.get("target") or "").strip()
+    if target and not (
+        target.lower().startswith(("http://", "https://", "cluster:"))
+    ):
+        return {
+            "status":  "error",
+            "summary": "vision_crawl_domain_faces: target must be cluster:<id> or a public http(s) URL",
+        }
+    max_depth = max(0, min(2, int(args.get("max_depth", 1) or 1)))
+    max_pages = max(1, min(25, int(args.get("max_pages", 15) or 15)))
+    case_name = (args.get("case_name") or "").strip()
+    try:
+        from analysis.vision.pipeline import VisionPipeline
+        rep = VisionPipeline().crawl_domain_faces(
+            url,
+            target=target,
+            max_depth=max_depth,
+            max_pages=max_pages,
+            ignore_robots=False,
+            case_name=case_name,
+        )
+    except Exception as e:
+        return {"status": "error", "summary": f"vision_crawl_domain_faces failed: {e}"}
+
+    digest = [
+        {
+            "match_type": m["match_type"],
+            "similarity": m["similarity"],
+            "page_url":   m["page_url"],
+            "caption":    m.get("caption", ""),
+        }
+        for m in (rep.get("matches") or [])[:15]
+    ]
+    return {
+        "status":  "ok",
+        "summary": (
+            f"vision_crawl_domain_faces ({rep.get('root_domain', url)}): "
+            f"{rep.get('pages_crawled', 0)} page(s), {len(digest)} match(es)"
+        ),
+        "data": {
+            "root_domain":           rep.get("root_domain", ""),
+            "pages_crawled":         rep.get("pages_crawled", 0),
+            "robots_skipped":        rep.get("robots_skipped", 0),
+            "cache_skipped_no_face": rep.get("cache_skipped_no_face", 0),
+            "matches":               digest,
+        },
+    }
+
+
 TOOL_DISPATCH: dict[str, Callable[..., dict]] = {
     "search":                _dispatch_search,
     "deep_search":           _dispatch_deep_search,
@@ -1031,4 +1271,8 @@ TOOL_DISPATCH: dict[str, Callable[..., dict]] = {
     "hibp_domain":           _dispatch_hibp_domain,
     "hibp_breach":           _dispatch_hibp_breach,
     "hibp_password":         _dispatch_hibp_password,
+    "vision_search_text":    _dispatch_vision_search_text,
+    "vision_case_summary":   _dispatch_vision_case_summary,
+    "vision_web_face_search":    _dispatch_vision_web_face_search,
+    "vision_crawl_domain_faces": _dispatch_vision_crawl_domain_faces,
 }

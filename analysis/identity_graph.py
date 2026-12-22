@@ -71,12 +71,17 @@ SIGNAL_WEIGHTS: dict[str, float] = {
     "declared_link":      0.85,
     "shared_selector":    0.85,
     "wayback_rename":     0.80,
+    "avatar_face_high":   0.80,
     "avatar_exact":       0.75,
+    "avatar_pdq":         0.70,
     "avatar_perceptual":  0.65,
+    "shared_media_repost": 0.60,
     "bio_link":           0.55,
+    "avatar_face_medium": 0.45,
     "bio_mention":        0.45,
     "serp_mention":       0.45,
     "ai_hint":            0.45,
+    "visual_cooccurrence": 0.35,
     "serp_cooccur":       0.25,
     "handle_similarity":  0.20,
 }
@@ -354,21 +359,30 @@ class IdentityGraph:
                     if edge is not None:
                         added += 1
 
-        # 2 & 3. Avatar exact SHA-256 and perceptual dHash matches
+        # 2 & 3. Avatar exact SHA-256, 256-bit PDQ, 64-bit dHash, and face biometrics
         avatar_nodes = [n for n in self.nodes.values() if n.kind == "avatar"]
         by_sha: dict[str, list[str]] = {}
-        dhash_owners: list[tuple[str, str]] = []  # (handle, dhash)
+        dhash_owners: list[tuple[str, str]] = []       # (handle, dhash)
+        pdq_owners: list[tuple[str, str]] = []         # (handle, pdq_hex)
+        face_owners: list[tuple[str, list[float]]] = []  # (handle, 512D embedding)
         for av in avatar_nodes:
             owners = self.handles_for_artifact(av.id)
             sha = av.meta.get("sha256") or av.value
             dhash = av.meta.get("dhash")
+            pdq_hex = av.meta.get("pdq_hex")
+            pdq_q = int(av.meta.get("pdq_quality") or 0)
+            face_emb = av.meta.get("face_embedding")
             for h in owners:
                 if sha:
                     by_sha.setdefault(sha, [])
                     if h.lower() not in [x.lower() for x in by_sha[sha]]:
                         by_sha[sha].append(h)
-                if dhash:
+                if pdq_hex and len(str(pdq_hex)) == 64 and pdq_q >= 50:
+                    pdq_owners.append((h, str(pdq_hex)))
+                elif dhash:
                     dhash_owners.append((h, dhash))
+                if face_emb and len(face_emb) == 512:
+                    face_owners.append((h, face_emb))
 
         for sha, owners in by_sha.items():
             if len(owners) < 2:
@@ -384,6 +398,26 @@ class IdentityGraph:
                     )
                     if edge is not None:
                         added += 1
+
+        if len(pdq_owners) >= 2:
+            from analysis.vision.mih import hamming_distance_hex
+            for i in range(len(pdq_owners)):
+                h1, p1 = pdq_owners[i]
+                for j in range(i + 1, len(pdq_owners)):
+                    h2, p2 = pdq_owners[j]
+                    if h1.lower() == h2.lower():
+                        continue
+                    dist = hamming_distance_hex(p1, p2)
+                    if dist <= 28:
+                        edge = self.add_evidence_edge(
+                            "username", h1, "username", h2,
+                            signal="avatar_pdq",
+                            source=f"pdq:{p1[:12]}/{p2[:12]}",
+                            detail=f"visually matching avatar (PDQ distance {dist}/256)",
+                            relation="alias_of",
+                        )
+                        if edge is not None:
+                            added += 1
 
         for i in range(len(dhash_owners)):
             h1, d1 = dhash_owners[i]
@@ -402,6 +436,37 @@ class IdentityGraph:
                     )
                     if edge is not None:
                         added += 1
+
+        if len(face_owners) >= 2:
+            from analysis.vision.clustering import classify_face_similarity, cosine_similarity
+            for i in range(len(face_owners)):
+                h1, e1 = face_owners[i]
+                for j in range(i + 1, len(face_owners)):
+                    h2, e2 = face_owners[j]
+                    if h1.lower() == h2.lower():
+                        continue
+                    sim = cosine_similarity(e1, e2)
+                    band, _review = classify_face_similarity(sim)
+                    if band == "high":
+                        edge = self.add_evidence_edge(
+                            "username", h1, "username", h2,
+                            signal="avatar_face_high",
+                            source="vision:face",
+                            detail=f"biometric face match across avatars ({sim:.0%})",
+                            relation="alias_of",
+                        )
+                        if edge is not None:
+                            added += 1
+                    elif band == "medium":
+                        edge = self.add_evidence_edge(
+                            "username", h1, "username", h2,
+                            signal="avatar_face_medium",
+                            source="vision:face",
+                            detail=f"[review required] candidate face similarity ({sim:.0%})",
+                            relation="related_to",
+                        )
+                        if edge is not None:
+                            added += 1
 
         # 4. Morphological reinforcement between already-linked handle pairs
         for (a, b), edge in list(self.edges.items()):
@@ -486,12 +551,25 @@ class IdentityGraph:
             "wallet":   "wallets",
             "avatar":   "avatars",
         }
+        avatar_pdqs: list[str] = []
+        face_embs: list[Any] = []
         for node in self.nodes.values():
             bucket = kind_map.get(node.kind)
             if bucket:
                 val = node.meta.get("sha256") if node.kind == "avatar" else node.value
                 if val and val not in out[bucket]:
                     out[bucket].append(val)
+            if node.kind == "avatar":
+                pdq = node.meta.get("pdq_hex")
+                if pdq and pdq not in avatar_pdqs:
+                    avatar_pdqs.append(pdq)
+                femb = node.meta.get("face_embedding")
+                if femb and len(femb) == 512:
+                    face_embs.append(femb)
+        if avatar_pdqs:
+            out["avatar_pdqs"] = avatar_pdqs
+        if face_embs:
+            out["face_embeddings"] = face_embs
         return out
 
     def to_dict(self) -> dict[str, Any]:
@@ -1166,6 +1244,13 @@ def investigate_username_identity(
             include_serp=include_serp,
             ia_agent=ia_agent,
         )
+
+    # Automatic visual co-occurrence enrichment from local vision.db (no-op if absent)
+    try:
+        from analysis.vision.sociometrics import enrich_identity_graph_from_vision
+        enrich_identity_graph_from_vision(graph)
+    except Exception:
+        pass
 
     # Optional on-demand cross-case correlation
     if cross_cases:

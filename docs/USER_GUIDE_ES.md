@@ -38,18 +38,31 @@ Recorrido exhaustivo de cada función, flujo de trabajo y opción de configuraci
    - 5.10 [Scraping Profundo (Renderizado JS)](#510-scraping-profundo-renderizado-js)
 6. [Búsqueda Inversa de Imágenes](#6-búsqueda-inversa-de-imágenes)
 7. [Enumeración de Usuarios](#7-enumeración-de-usuarios)
+   - 7.1 [Enumeración de Emails (Holehe)](#71-enumeración-de-emails-holehe)
+   - 7.2 [Inteligencia de Teléfono (libphonenumber)](#72-inteligencia-de-teléfono-libphonenumber)
+   - 7.3 [Grafo de Identidad (Correlación de Alias y Cambios de Usuario)](#73-grafo-de-identidad-correlación-de-alias-y-cambios-de-usuario)
 8. [OSINT de Dominios y Red](#8-osint-de-dominios-y-red)
 9. [Inteligencia de Brechas y Filtraciones (HIBP)](#9-inteligencia-de-brechas-y-filtraciones-hibp)
 10. [Wayback Machine en Profundidad](#10-wayback-machine-en-profundidad)
 11. [Referencia de Extracción de PII y Secretos](#11-referencia-de-extracción-de-pii-y-secretos)
 12. [Descargador de Medios](#12-descargador-de-medios)
-13. [Gestión de Casos](#13-gestión-de-casos)
-14. [Formatos de Exportación](#14-formatos-de-exportación)
-15. [Gestión de Caché](#15-gestión-de-caché)
-16. [Recetas de Investigación](#16-recetas-de-investigación)
-17. [Solución de Problemas](#17-solución-de-problemas)
-18. [Preguntas Frecuentes](#18-preguntas-frecuentes)
-19. [Glosario](#19-glosario)
+13. [Inteligencia Visual y Descubrimiento Facial en la Web](#13-inteligencia-visual-y-descubrimiento-facial-en-la-web)
+    - 13.1 [Instalación, Hardware y Arquitectura de Privacidad](#131-instalación-hardware-y-arquitectura-de-privacidad)
+    - 13.2 [Ingesta Local, Búsqueda Semántica y Búsqueda Facial](#132-ingesta-local-búsqueda-semántica-y-búsqueda-facial)
+    - 13.3 [Descubrimiento Facial en la Web](#133-descubrimiento-facial-en-la-web)
+    - 13.4 [Comparación Forense Directa 1:1](#134-comparación-forense-directa-11)
+    - 13.5 [Co-Ocurrencia Sociométrica](#135-co-ocurrencia-sociométrica)
+    - 13.6 [Rastreador Visual Acotado por Dominio y RSS/Atom](#136-rastreador-visual-acotado-por-dominio-y-rssatom)
+    - 13.7 [Watchlist Biométrica Persistente y Curación de Clústeres](#137-watchlist-biométrica-persistente-y-curación-de-clústeres)
+    - 13.8 [Cuasi-Duplicados Perceptuales y Mantenimiento del Índice](#138-cuasi-duplicados-perceptuales-y-mantenimiento-del-índice)
+    - 13.9 [Informes HTML Offline y TUI Interactiva](#139-informes-html-offline-y-tui-interactiva)
+14. [Gestión de Casos](#14-gestión-de-casos)
+15. [Formatos de Exportación](#15-formatos-de-exportación)
+16. [Gestión de Caché](#16-gestión-de-caché)
+17. [Recetas de Investigación](#17-recetas-de-investigación)
+18. [Solución de Problemas](#18-solución-de-problemas)
+19. [Preguntas Frecuentes](#19-preguntas-frecuentes)
+20. [Glosario](#20-glosario)
 
 ---
 
@@ -64,8 +77,17 @@ git clone https://github.com/kahz12/scannus.git
 cd scannus
 python3 -m venv venv
 source venv/bin/activate          # Windows: venv\Scripts\activate
-pip install -r requirements.txt
+pip install -e .
 python -m spacy download en_core_web_lg   # modelo de idioma para detección de PII (401 MB)
+```
+
+#### Opcional: extra de Inteligencia Visual
+
+Para habilitar biometría facial local, hashing perceptual `PDQ` de 256 bits, búsqueda semántica `CLIP`, descubrimiento facial en la web, comparación forense 1:1, sociometría y el rastreador visual acotado por dominio/RSS:
+
+```bash
+pip install -e ".[vision]"
+python main.py --vision-pull-models       # descarga y verifica con SHA-256 los modelos ONNX
 ```
 
 #### Termux (Android)
@@ -74,7 +96,7 @@ ScannUs corre sobre Termux con algunas salvedades:
 
 ```bash
 pkg install python rust firefox
-pip install -r requirements.txt
+pip install -e .
 ```
 
 | Módulo | Estado en Termux |
@@ -90,7 +112,8 @@ pip install -r requirements.txt
 | Herramienta | Requerida para |
 |---|---|
 | **Firefox + geckodriver** | Capturas con Selenium, scraping profundo, imagen inversa, reproducción click-play |
-| **Chromium + Playwright** | Motor de capturas preferido (más rápido y fiable) |
+| **Chromium + Playwright** | Motor preferido de capturas y Wappalyzer (más rápido y fiable) |
+| **ffmpeg** (opcional) | Extracción de fotogramas clave por cambio de escena en Inteligencia Visual (`--vision-ingest`) |
 | **ollama** (opcional) | Proveedor de LLM local — solo si usas backend `Ollama` |
 
 Instalar los navegadores de Playwright (opcional pero recomendado):
@@ -120,7 +143,7 @@ python main.py -c
 
 ### 1.3 Asistente de Configuración
 
-El asistente (`python main.py -c`) te guía por 8 secciones, solicitando una clave a la vez. Pulsa Enter para omitir cualquier campo.
+El asistente (`python main.py -c`) te guía por cada sección de credenciales, solicitando una clave a la vez. Pulsa Enter para omitir cualquier campo.
 
 ```
 ┌─ Google AI (Gemini) ─────────────────────────────
@@ -133,20 +156,24 @@ El asistente (`python main.py -c`) te guía por 8 secciones, solicitando una cla
 │   EXA_API_KEY         (desde dashboard.exa.ai)
 ├─ Have I Been Pwned (HIBP) ───────────────────────
 │   HIBP_API_KEY        (desde haveibeenpwned.com/API/Key)
+├─ Shodan ─────────────────────────────────────────
+│   SHODAN_API_KEY      (desde account.shodan.io)
 ├─ Anthropic Claude ───────────────────────────────
 │   ANTHROPIC_API_KEY   (desde console.anthropic.com)
 ├─ Ollama (LLM local) ─────────────────────────────
 │   OLLAMA_HOST         (por defecto: http://localhost:11434)
 │   OLLAMA_MODEL        (por defecto: llama3)
-└─ OpenAI ─────────────────────────────────────────
+├─ SerpApi (Búsqueda Inversa Google Lens) ─────────
+│   SERPAPI_API_KEY     (desde serpapi.com)
+└─ OpenAI (se configura al elegir OpenAI) ─────────
     OPENAI_API_KEY      (desde platform.openai.com)
 ```
 
-Todos los valores se escriben en `.env` en la raíz del proyecto. Puedes editarlos a mano en cualquier momento.
+Todos los valores se escriben en `.env` en la raíz del proyecto. Puedes editarlos a mano en cualquier momento (consulta `.env.example` para claves opcionales adicionales como `TINEYE_PUBLIC_KEY`, `TINEYE_PRIVATE_KEY`, `BING_VISUAL_SEARCH_KEY`, `GEMINI_MODEL`, `OPENAI_MODEL` y `ANTHROPIC_MODEL`).
 
 Pulsar Enter conserva la clave guardada; para borrar una, edita `.env`.
 
-ScannUs limita `.env` y `outputs/` a tu usuario cada vez que arranca, y los archivos nuevos solo los puedes leer tú. Así, otras cuentas del sistema no pueden abrir tus informes, exportaciones, capturas, caché ni registros. Esto no aplica a los archivos que copies fuera de `outputs/`, ni en sistemas de archivos sin permisos de Unix, donde ScannUs te avisa si no puede limitar la carpeta.
+ScannUs limita `.env` y `outputs/` a tu usuario cada vez que arranca, y los archivos nuevos solo los puedes leer tú (directorios `0o700`, archivos `0o600`). Además, las peticiones HTTP salientes bloquean por defecto rangos IP privados, loopback y link-local para prevenir SSRF; pasa `--allow-private` únicamente cuando apuntes intencionalmente a un entorno local de laboratorio. Esto no aplica a los archivos que copies fuera de `outputs/`, ni en sistemas de archivos sin permisos de Unix, donde ScannUs te avisa si no puede limitar la carpeta.
 
 #### Configuración mínima viable
 
@@ -159,11 +186,13 @@ Puedes usar ScannUs con **cero claves de API**:
 - ✅ Enumeración de subdominios vía crt.sh
 - ✅ Wayback Machine
 - ✅ WHOIS + DNS + TLS + cabeceras HTTP
-- ✅ Enumeración de usuarios vía Sherlock
+- ✅ Enumeración de usuarios vía Sherlock y Grafo de Identidad (`--identity-graph`)
+- ✅ Inteligencia de teléfono con libphonenumber (offline)
 - ✅ Fingerprinting de tecnologías web
-- ✅ Imagen inversa — URLs de respaldo manuales
+- ✅ Imagen inversa — Yandex CBIR + URLs de respaldo manuales
+- ✅ Inteligencia Visual local (`EXIF`, `PDQ`, rostros `ONNX`, `CLIP`, comparación 1:1, sociometría, cuasi-duplicados, rastreador acotado por dominio/RSS, informes HTML offline)
 
-Para desbloquear toda la potencia, añade como mínimo una clave de Gemini (capa gratuita) y una clave de un motor de búsqueda. Tavily y Exa tienen crédito mensual gratuito y no piden tarjeta.
+Para desbloquear toda la potencia, añade como mínimo una clave de Gemini (capa gratuita) y una clave de un motor de búsqueda. Tavily y Exa tienen crédito mensual gratuito y no piden tarjeta. Añadir `SERPAPI_API_KEY` habilita además coincidencias exactas y visuales de Google Lens en el descubrimiento facial web.
 
 ---
 
@@ -506,7 +535,7 @@ El modelo lee los resultados de cada paso, incluido el texto de los sitios web, 
 
 ### 4.4 El Catálogo de Herramientas
 
-El planificador solo puede invocar herramientas en lista blanca. A la fecha de esta guía, hay 24 herramientas expuestas:
+El planificador solo puede invocar herramientas en lista blanca. A la fecha de esta guía, hay 29 herramientas expuestas:
 
 | Herramienta | Propósito |
 |---|---|
@@ -515,6 +544,7 @@ El planificador solo puede invocar herramientas en lista blanca. A la fecha de e
 | `extract_pii` | Rastrear una URL y extraer PII |
 | `tech_scan` | Fingerprinting de tecnologías web |
 | `username_enum` | Enumeración Sherlock/Maigret |
+| `identity_graph` | Grafo Noisy-OR ponderado de correlación de alias y cambios de usuario |
 | `email_enum` | Búsqueda de registros en ~120 servicios vía Holehe |
 | `phone_osint` | Inteligencia de número offline (operador, región, tipo de línea) + huella |
 | `screenshot` | Captura de página completa |
@@ -534,8 +564,12 @@ El planificador solo puede invocar herramientas en lista blanca. A la fecha de e
 | `hibp_domain` | Brechas por dominio HIBP (gratis) |
 | `hibp_breach` | Metadatos de una brecha individual (gratis) |
 | `hibp_password` | Pwned Passwords con k-anonimato (gratis) |
+| `vision_search_text` | Búsqueda semántica CLIP local sobre imágenes y fotogramas indexados (solo metadatos redactados) |
+| `vision_case_summary` | Resumen local del índice visual: conteo de medios, clústeres faciales, activos con GPS y estado de colas |
+| `vision_web_face_search` | Busca dónde aparece una URL pública `http(s)` en la web y verifica candidatos localmente con ArcFace + PDQ (nunca sube archivos locales del disco) |
+| `vision_crawl_domain_faces` | Rastreo acotado de un dominio público `http(s)` (respetando `robots.txt` y caché no-face de 14 días) para un `cluster:<id>` o URL pública |
 
-Cada herramienta devuelve `{status, summary, data}`. El modelo lee el resumen y los datos de los últimos 8 pasos, y solo el resumen de los anteriores, para elegir el siguiente paso.
+Cada herramienta devuelve `{status, summary, data}`. El modelo lee el resumen y los datos de los últimos 8 pasos, y solo el resumen de los anteriores, para elegir el siguiente paso. Las herramientas de inteligencia visual nunca envían bytes de imágenes ni vectores biométricos a proveedores LLM externos — únicamente resúmenes de metadatos redactados.
 
 ---
 
@@ -708,14 +742,17 @@ python main.py -rev https://example.com/foto.jpg
 
 O vía TUI: menú principal → **Búsqueda Inversa de Imagen**.
 
+Para **fotos locales o carpetas** — y para descargar automáticamente las páginas candidatas y verificar rostros localmente con ArcFace + `PDQ` de 256 bits (filtrando falsos positivos) — usa `--vision-web-search` (consulta la [Sección 13.3](#133-descubrimiento-facial-en-la-web)).
+
 ### Desglose por niveles
 
 | Nivel | Motor | Autenticación | Qué devuelve |
 |---|---|---|---|
-| 1 | **TinEye** | `TINEYE_PUBLIC_KEY` + `TINEYE_PRIVATE_KEY` | Coincidencias exactas, dominios espejo |
-| 2 | **Bing Visual Search** | `BING_VISUAL_API_KEY` | Imágenes visualmente similares |
-| 3 | **Yandex** | Ninguna (scraping HTML vía Selenium) | Fuerte para coincidencia facial, contenido de Europa del Este |
-| 4 | **Respaldo manual** | Ninguna | URLs a Google Lens, Bing, Yandex, TinEye, SauceNAO con la imagen pre-rellenada |
+| 1 | **SerpApi Google Lens** | `SERPAPI_API_KEY` | Coincidencias exactas y visuales desde Google Lens (usado en `--vision-web-search` y descubrimiento inverso de candidatos) |
+| 2 | **TinEye** | `TINEYE_PUBLIC_KEY` + `TINEYE_PRIVATE_KEY` (o `TINEYE_API_KEY` para cargas locales) | Coincidencias exactas, dominios espejo, fechas de rastreo |
+| 3 | **Bing Visual Search** | `BING_VISUAL_SEARCH_KEY` | Imágenes visualmente similares y páginas de origen (admite URLs y cargas locales) |
+| 4 | **Yandex CBIR** | Ninguna (carga directa / HTML + respaldo Selenium con cooldown SmartCaptcha) | Fuerte para coincidencia facial y descubrimiento amplio de sitios (expande la pestaña *Sites*) |
+| 5 | **Respaldo manual** | Ninguna | URLs a Google Lens, Bing, Yandex, TinEye, SauceNAO con la imagen pre-rellenada |
 
 ### Salida de ejemplo
 
@@ -806,7 +843,7 @@ respondió no se guarda en caché.
 
 - Los detectores por sitio se degradan a medida que los servicios cambian sus
   flujos de recuperación — espera falsos negativos ocasionales. Fija una
-  versión conocida de `holehe` en `requirements.txt`. ScannUs ejecuta las
+  versión conocida de `holehe` en `pyproject.toml`. ScannUs ejecuta las
   comprobaciones de Holehe dentro de su propio proceso, así que nunca arranca
   el comando `holehe`, que se actualiza solo con pip, y la versión fijada se
   mantiene.
@@ -874,6 +911,51 @@ Salida de ejemplo:
 **Los pivotes de huella** alimentan el Findings Hub: ejecutar un dork de búsqueda
 de la huella vuelca sus URLs de resultado de vuelta a la sesión, encadenando
 `teléfono → búsqueda → URLs → analizar / descargar`.
+
+### 7.3 Grafo de Identidad (Correlación de Alias y Cambios de Usuario)
+
+Las personas cambian de usuario, reparten identidades entre plataformas o dejan
+enlaces cruzados en biografías y capturas históricas. `--identity-graph` construye
+un **Grafo de Identidad OSINT ponderado y explicable** en Python puro (corre en
+todas las plataformas, incluido Termux) y exporta un grafo HTML interactivo con
+Pyvis en `outputs/graphs/`.
+
+```bash
+python main.py --identity-graph jperez88
+python main.py --identity-graph jperez88 --max-pivots 3 --cross-cases --ai
+```
+
+TUI: menú principal → **Identity Graph**.
+
+#### Cómo se puntúan las aristas
+
+Cada arista entre dos usuarios conserva registros `EvidenceItem` auditables
+combinados mediante agregación probabilística **Noisy-OR**:
+
+```
+score = 1 - prod(1 - w_i)
+```
+
+Múltiples indicios independientes de peso bajo o medio se refuerzan entre sí de
+forma transparente sin cajas negras. Las familias deterministas de señales son:
+
+| Señal | Peso | Significado |
+|---|---|---|
+| `redirect_rename` / `canonical_rename` | 0.90 | Redirección HTTP de plataforma o `rel="canonical"` del usuario antiguo al nuevo |
+| `declared_link` / `shared_selector` | 0.85 | Declaraciones `rel="me"` / JSON-LD `sameAs`, o email/cartera/dominio compartido |
+| `wayback_rename` / `avatar_face_high` | 0.80 | Cambio de enlace histórico en Wayback Machine o coincidencia facial ArcFace de alta confianza |
+| `avatar_exact` / `avatar_pdq` / `avatar_perceptual` | 0.75 / 0.70 / 0.65 | Reutilización de avatar por SHA-256 exacto, PDQ de 256 bits o dHash perceptual |
+| `shared_media_repost` | 0.60 | Medios republicados vinculados entre cuentas mediante Inteligencia Visual |
+| `bio_link` / `bio_mention` / `serp_mention` / `ai_hint` | 0.55 / 0.45 | Enlaces en bio, menciones de cambio ("antes @…"), dorks SERP o pistas opcionales con `--ai` |
+| `visual_cooccurrence` | 0.35 | Co-aparición sociométrica en el mismo evento lógico fotográfico o de vídeo (`--vision-associates`) |
+| `serp_cooccur` / `handle_similarity` | 0.25 / 0.20 | Co-mención en resultados de búsqueda o alta similitud morfológica del handle |
+
+#### Opciones
+
+- `--max-pivots N` — máximo de alias candidatos a expandir automáticamente (por defecto: `2`).
+- `--cross-cases` — busca solapamientos de alias, selectores y activos visuales contra otros casos guardados en `cases.db` / `vision.db`.
+- `--ai` — enriquece las pistas de alias y añade un resumen narrativo con el LLM configurado.
+- También disponible en el Planificador con IA como la herramienta `identity_graph`.
 
 ---
 
@@ -1216,6 +1298,8 @@ Para páginas con `<video src="…">` enlazado directamente que no requieren JS.
 
 ```bash
 python main.py --media-scrape "https://example.com/galeria"
+python main.py --media-scrape "https://example.com/galeria" --zip
+python main.py --media-scrape "https://example.com/galeria" --index-vision
 ```
 
 O desde el menú por-URL tras una búsqueda → "Descargar medios".
@@ -1228,14 +1312,217 @@ Te preguntará:
 ### Características
 
 - **Concurrente** — `ThreadPoolExecutor` paraleliza las descargas
+- **Almacén direccionado por contenido** — los activos se guardan deduplicados por SHA-256 en `outputs/media/store/`
+- **Integración con Inteligencia Visual (`--index-vision`)** — registra cada imagen o vídeo descargado directamente en `outputs/vision/vision.db` para EXIF, PDQ, biometría facial y búsqueda CLIP (mira la [Sección 13](#13-inteligencia-visual-y-descubrimiento-facial-en-la-web))
 - **Consciente del MIME** — clasifica en subdirectorios `images/`, `videos/`, `audio/`
 - **Mínimo 5 KB** — filtra píxeles de tracking y respuestas vacías
-- **Reintentos con backoff** — 3 intentos con retraso exponencial
-- **Empaquetado en ZIP** — la salida final es un único archivo estructurado
+- **Reintentos con backoff** — 3 intentos con retraso exponencial (los fallos HTTP permanentes se detienen de inmediato)
+- **Empaquetado opcional en ZIP (`--zip`)** — agrupa los activos descargados en un único archivo estructurado
 
 ---
 
-## 13. Gestión de Casos
+## 13. Inteligencia Visual y Descubrimiento Facial en la Web
+
+ScannUs incorpora un subsistema de **Inteligencia Visual local-first** (`analysis/vision/`) diseñado para investigaciones sensibles a la privacidad en hardware modesto. Todo el hashing perceptual, biometría facial, embeddings semánticos, clustering y evaluación de Watchlist se ejecuta **100% en local** sobre ONNX Runtime y SQLite (`sqlite-vec`): ninguna imagen en bruto ni vector biométrico sale hacia proveedores LLM.
+
+### 13.1 Instalación, Hardware y Arquitectura de Privacidad
+
+Instala el extra opcional `vision` y descarga los modelos ONNX verificados mediante SHA-256:
+
+```bash
+pip install -e ".[vision]"
+python main.py --vision-pull-models
+```
+
+Dependencia opcional del sistema: instala `ffmpeg` para habilitar el muestreo de fotogramas clave por cambio de escena en vídeos ingestados.
+
+#### Almacenamiento y modelo de seguridad
+
+- **Base de datos:** `outputs/vision/vision.db` (SQLite WAL + `sqlite-vec`), restringida al propietario (`0o600`).
+- **Almacén direccionado por contenido:** `outputs/media/store/` (`0o700`), deduplicado por `SHA-256` con protección frente a bombas de descompresión (`max_image_bytes = 32 MB`, `max_image_pixels = 40 MP`).
+- **Recortes faciales:** `outputs/vision/crops/` (`0o700`), recortes alineados de 112×112 para revisión humana e informes offline.
+- **Caché de modelos:** `outputs/cache/models/` (pesos verificados contra hashes SHA-256 fijados).
+- **Control de RAM y CPU:** el Nivel 3A (biometría facial) y el Nivel 3B (embeddings semánticos CLIP) se drenan **secuencialmente en subprocesos `spawn` aislados** para devolver la RAM al sistema operativo entre etapas, con hilos CPU limitados y prioridad `nice +10`.
+
+#### Opciones compartidas de ejecución
+
+| Flag | Por defecto | Propósito |
+|---|---|---|
+| `--vision-case NOMBRE` | `""` | Acotar o etiquetar comandos visuales a un caso guardado |
+| `--face-profile PERFIL` | `fast` | Extractor facial: `fast` (MobileFaceNet `w600k_mbf`) o `high_precision` (ArcFace `w600k_r50`) |
+| `--det-size N` | `640` | Resolución `N×N` del detector SCRFD (súbela a `960` en fotos multitudinarias) |
+| `--no-faces` | desactivado | Omitir detección/embeddings faciales (Nivel 3A) durante ingesta o drenado |
+| `--no-clip` | desactivado | Omitir indexación semántica CLIP (Nivel 3B) durante ingesta o drenado |
+
+### 13.2 Ingesta Local, Búsqueda Semántica y Búsqueda Facial
+
+La cascada local procesa cada activo visual en orden:
+
+1. **Nivel 1 (Exacto y Forense):** deduplicación `SHA-256` + extracción de metadatos EXIF (marca/modelo de cámara, marcas temporales, coordenadas GPS, software).
+2. **Nivel 2 (Perceptual):** hash `PDQ` de 256 bits + `MIH256` (Multi-Index Hashing) para detección en milisegundos de cuasi-duplicados y reposts.
+3. **Nivel 3A (Rostros):** detección SCRFD + alineación de 5 puntos + embeddings ArcFace de 512 dimensiones + clustering aglomerativo incremental.
+4. **Nivel 3B (Semántico):** embeddings de imagen y texto `FastEmbed` `CLIP ViT-B/32` para recuperación visual en lenguaje natural.
+5. **Vídeos:** extracción de fotogramas clave por cambio de escena con `ffmpeg` (hasta 25 fotogramas por vídeo, respaldo cada 5 s) alimentados a los Niveles 2–3B.
+
+```bash
+# Ingestar un archivo, directorio o URL pública (etiquetado opcionalmente a un caso)
+python main.py --vision-ingest ./fotos_evidencia --vision-case acme
+python main.py --vision-ingest https://example.com/foto.jpg --det-size 960 --face-profile high_precision
+
+# Drenar secuencialmente las colas pendientes de Nivel 3A y Nivel 3B
+python main.py --vision-process
+
+# Búsqueda semántica CLIP en lenguaje natural sobre imágenes y fotogramas locales
+python main.py --vision-search-text "motocicleta roja" --vision-case acme
+
+# Búsqueda visual híbrida (SHA-256 + PDQ + similitud CLIP)
+python main.py --vision-search-image ./referencia.jpg
+
+# Búsqueda biométrica facial (umbrales calibrados: Alta >= 0.50, Requiere Revisión 0.38..0.49)
+python main.py --vision-search-face ./retrato.jpg
+
+# Listar clústeres faciales recurrentes en los medios indexados
+python main.py --vision-clusters
+```
+
+> **Garantía de revisión analítica:** las coincidencias faciales nunca se presentan como prueba absoluta. Los puntajes se calibran en niveles **Alta** (`>= 0.50` de similitud coseno) y **Requiere Revisión** (`0.38–0.49`) con recortes alineados lado a lado para verificación humana.
+
+### 13.3 Descubrimiento Facial en la Web
+
+Localiza dónde aparecen en la web pública las fotografías o el rostro de un sujeto, verificando localmente cada candidato descubierto para descartar falsos positivos visuales:
+
+```bash
+# Buscar a partir de una foto, carpeta de referencia, URL pública o clúster facial local
+python main.py --vision-web-search ./fotos --vision-hint "Juana Pérez" --vision-report caza.html
+python main.py --vision-web-search cluster:1 --vision-max-probes 3 --vision-case acme
+```
+
+#### Cómo funciona el buscador web facial
+
+1. **Construcción multi-sonda:** extrae embeddings ArcFace alineados, hashes `PDQ` Dihedral D4 y (si hace falta) embeddings `CLIP` de hasta `--vision-max-probes` (por defecto `3`) fotos representativas.
+2. **Descubrimiento multi-fuente de candidatos:**
+   - Motores de imagen inversa: **SerpApi Google Lens** (`SERPAPI_API_KEY`), **Yandex CBIR** (con expansión de la pestaña *Sites* y cooldown SmartCaptcha), **Bing Visual Search** (`BING_VISUAL_SEARCH_KEY`) y **TinEye** (`TINEYE_API_KEY`).
+   - Descubrimiento contextual de imágenes web (cuando se indica `--vision-hint`): consulta **Tavily**, **Exa**, **Brave** y **DuckDuckGo**, extrayendo etiquetas `<img>`, metadatos OpenGraph/Twitter, CSS inline/embebido `background-image: url(...)` y contexto forense HTML (`alt`, `<figcaption>`, `published_at`).
+3. **Verificación local anti-evasión multicapa:**
+   - **`PDQ` exacto y Dihedral D4:** detecta reposts exactos, recortes, recompresiones, espejados horizontales y rotaciones.
+   - **Aumento por espejo en ArcFace:** compara tanto la alineación original como la reflejada horizontalmente para que selfies invertidas también coincidan.
+   - **Respaldo secuencial `CLIP` sin rostros:** si la sonda o el candidato no tienen rostro detectable (silueta, espalda, objeto o escena), evalúa similitud visual con `CLIP` local tras liberar el modelo facial.
+4. **Integración con Findings Hub y Watchlist:** las URLs confirmadas, handles sociales extraídos y alertas de Watchlist se vuelcan directamente en la sesión y en el informe HTML offline.
+
+### 13.4 Comparación Forense Directa 1:1
+
+Compara dos fotografías cualesquiera (archivos locales o URLs públicas) cara a cara sin necesidad de ingestar un lote completo:
+
+```bash
+python main.py --vision-compare ./foto_a.jpg ./foto_b.jpg --vision-report comparacion.html
+```
+
+Genera:
+- Comprobación exacta `SHA-256` y comparativa de metadatos EXIF.
+- Distancia mínima de Hamming `PDQ` **Dihedral D4** en las 8 orientaciones de espejo y rotación (indicando qué transformación coincidió).
+- Matriz por pares de similitud coseno **ArcFace** entre todos los rostros detectados en ambas imágenes (con aumento por espejo horizontal) más superposiciones de cuadros delimitadores (*bounding boxes*).
+- Respaldo secuencial de similitud visual **CLIP** cuando alguna de las dos imágenes no tiene rostros detectables.
+
+### 13.5 Co-Ocurrencia Sociométrica
+
+Identifica qué otros clústeres faciales recurrentes aparecen **en el mismo evento lógico** junto a un clúster objetivo o una foto de referencia:
+
+```bash
+python main.py --vision-associates cluster:1 --vision-case acme --vision-report asociados.html
+python main.py --vision-associates ./retrato.jpg
+```
+
+- **Agrupación por evento lógico:** colapsa fotogramas de un mismo vídeo y reposts duplicados para que un único clip no infle artificialmente el puntaje de un asociado.
+- **Separación de collages:** detecta collages en cuadrícula multipanel y los clasifica aparte como `COLLAGE_COOCCURRENCE` en vez de co-presencia física.
+- **Atenuación en multitudes:** reduce el peso de co-ocurrencia en escenas concurridas (6 o más rostros) para que transeúntes del fondo no superen a asociados cercanos.
+- **Enriquecimiento del Grafo de Identidad:** las co-apariciones verificadas aportan aristas `visual_cooccurrence` (`w = 0.35`) a `IdentityGraph`.
+
+### 13.6 Rastreador Visual Acotado por Dominio y RSS/Atom
+
+Escanea activamente un único sitio web o un feed RSS/Atom (o un archivo con una lista de feeds) en **modo caza** (con `--vision-target`, registrando solo coincidencias) o en **modo indexación** (sin `--vision-target`, indexando localmente las imágenes con rostros):
+
+```bash
+# Buscar un clúster facial en un dominio de noticias u organización
+python main.py --vision-crawl-domain https://example.org \
+  --vision-target cluster:1 --vision-max-depth 2 --vision-max-pages 30
+
+# Incluir subdominios u omitir explícitamente las reglas Disallow de robots.txt
+python main.py --vision-crawl-domain https://example.org \
+  --vision-target ./sonda.jpg --include-subdomains --ignore-robots
+
+# Monitorear un feed RSS/Atom o un archivo con URLs de feeds separadas por línea
+python main.py --vision-crawl-rss https://example.org/feed.xml --vision-target cluster:1
+```
+
+Salvaguardas y optimizaciones clave:
+- **Respetuoso por defecto:** interpreta `robots.txt` (`Sitemap:`, `Disallow`, `Crawl-delay`) y aplica protección SSRF (`core/net_safety.py`).
+- **Parser XML seguro frente a XXE:** elimina declaraciones `DOCTYPE`/`ENTITY` antes de analizar sitemaps y feeds RSS/Atom.
+- **Caché `no-face` de 14 días:** las URLs de imágenes confirmadas con cero rostros se cachean durante 14 días (`checked_web_images`) para evitar redescargar banners, iconos o paisajes en rastreos repetidos; las URLs que *sí* contienen rostros reutilizan directamente sus embeddings guardados en `vision.db` frente a cualquier nuevo `--vision-target`.
+
+### 13.7 Watchlist Biométrica Persistente y Curación de Clústeres
+
+Fija sujetos prioritarios en una **Watchlist** independiente (`watchlist_targets` / `watchlist_hits`) que sobrevive a reconstrucciones completas de clústeres faciales (`reset_clusters()`), y cura los clústeres manualmente cuando lo necesites:
+
+```bash
+# Fijar un clúster, foto o carpeta a la Watchlist persistente
+python main.py --vision-watch-add cluster:1 --vision-watch-label "Sujeto Alfa"
+
+# Listar objetivos activos en la Watchlist y alertas pendientes o confirmadas
+python main.py --vision-watch-list
+
+# Revisar una alerta: confirmar o descartar (las descartadas suprimen avisos repetidos)
+python main.py --vision-watch-review 4 confirm
+python main.py --vision-watch-review 5 dismiss
+
+# Eliminar un objetivo de la Watchlist
+python main.py --vision-watch-remove 1
+
+# Curar clústeres faciales manualmente
+python main.py --vision-cluster-label 1 "Juana Pérez"
+python main.py --vision-cluster-merge 1 7          # fusionar el clúster 7 en el clúster 1
+python main.py --vision-cluster-exclude 42         # separar el rostro #42 + guardar CANNOT_LINK persistente
+```
+
+Cada imagen recién ingestada, lote de workers en segundo plano, búsqueda facial en la web y rastreo de dominio/RSS evalúa automáticamente los rostros detectados contra los objetivos activos de la Watchlist y muestra las alertas tanto en terminal como en los informes HTML offline.
+
+### 13.8 Cuasi-Duplicados Perceptuales y Mantenimiento del Índice
+
+#### Agrupación de cuasi-duplicados perceptuales y reposts espejados
+
+```bash
+# Agrupación no destructiva de cuasi-duplicados PDQ y espejos/rotaciones D4
+python main.py --vision-dupes
+python main.py --vision-dupes --pdq-threshold 90%
+python main.py --vision-dupes --pdq-threshold 25b --no-dihedral
+```
+
+Usa **anti-encadenamiento por medoide** sobre `MIH256` para que cadenas transitivas de imágenes vagamente similares nunca colapsen en un solo megagrupo, nunca borra archivos del disco y acepta umbrales tanto en porcentaje de similitud (`90%`) como en bits de Hamming (`25b`).
+
+#### Purga y fusión de bases de datos entre equipos
+
+```bash
+# Eliminar filas huérfanas en vision.db cuyos archivos ya no existen en disco (preserva la Watchlist)
+python main.py --vision-prune
+
+# Fusionar un vision.db externo de otro equipo o investigación (sin reinferencia)
+python main.py --vision-merge /ruta/a/otro_vision.db
+```
+
+`--vision-merge` abre la base origen en modo solo lectura, copia directamente los embeddings precalculados de `PDQ`, `ArcFace` y `CLIP` (sin ejecutar modelos), enlaza los archivos multimedia mediante hardlinks dentro del mismo sistema de archivos (con copia atómica `0o600` como respaldo entre particiones) y reconstruye los índices `MIH256` automáticamente.
+
+### 13.9 Informes HTML Offline y TUI Interactiva
+
+Genera un **informe HTML autocontenido offline** (sin peticiones a CDNs externos, seguro para entregas en entornos aislados) con banners de alertas de Watchlist, tarjetas de clústeres faciales, recortes alineados, tablas EXIF/GPS, avistamientos web, asociados sociométricos o cuadros delimitadores de comparación 1:1:
+
+```bash
+python main.py --vision-report reporte_visual.html --vision-case acme
+```
+
+Todos los flujos anteriores están también disponibles de forma interactiva desde Menú principal → **Visual Intelligence** (`web-hunt`, `compare`, `associates`, `crawl`, `watchlist`, `dupes`, `maintain`, `ingest`, `text`, `face`, `image`, `clusters`, `process`, `report`, `status`, `pull`).
+
+---
+
+## 14. Gestión de Casos
 
 ### Guardar
 
@@ -1255,9 +1542,15 @@ El caso 'jperez-investigacion-2025-03' ya existe. ¿Sobrescribir? [s/N]
 
 Desde la línea de comandos, usa `--save-case NOMBRE`, que rechaza un nombre que ya existe.
 
-Un caso guardado contiene los resultados, cada hallazgo de la sesión con su fuente, herramienta, fecha, hash del contenido y confianza, y el informe del planificador. También se guardan los hallazgos de recon, como subdominios e IPs.
+Un caso guardado contiene los resultados, cada hallazgo de la sesión con su fuente, herramienta, fecha, hash del contenido y confianza, y el informe del planificador. También se guardan los hallazgos de recon, como subdominios e IPs, y los resultados del Grafo de Identidad. Los medios visuales indexados con `--vision-case NOMBRE` se registran en `outputs/vision/vision.db` y admiten cruce visual de duplicados y rostros entre casos (`--cross-cases`).
 
-### Revisar la evidencia
+### Listar y revisar la evidencia
+
+Lista todos los casos guardados desde la línea de comandos:
+
+```bash
+python main.py --list-cases
+```
 
 Escribe `evidence` en el prompt de resultados para ver lo que ha encontrado la sesión y de dónde salió cada valor. El comando `excel` incluye esos mismos datos en una hoja `Extracted`.
 
@@ -1265,6 +1558,7 @@ Escribe `evidence` en el prompt de resultados para ver lo que ha encontrado la s
 
 ```bash
 python main.py --load-case
+python main.py --load-case jperez-investigacion-2025-03
 ```
 
 O menú principal → **Cargar Caso Guardado**.
@@ -1289,19 +1583,15 @@ Después de cargar un caso, ejecuta búsquedas adicionales. Los nuevos resultado
 
 ### Eliminar
 
-```
-Menú principal → Cargar Caso Guardado → elegir → eliminar
-```
-
-O directamente vía SQL:
-
 ```bash
-sqlite3 outputs/cases/cases.db "DELETE FROM cases WHERE name='casoviejo';"
+python main.py --delete-case casoviejo
 ```
+
+O vía TUI: Menú principal → **Eliminar Caso Guardado** (o **Cargar Caso Guardado** → elegir → eliminar).
 
 ---
 
-## 14. Formatos de Exportación
+## 15. Formatos de Exportación
 
 ### Excel (`.xlsx`)
 
@@ -1368,7 +1658,7 @@ Estos archivos pueden contener datos personales y secretos filtrados en texto pl
 
 ---
 
-## 15. Gestión de Caché
+## 16. Gestión de Caché
 
 ### Inspeccionar
 
@@ -1419,7 +1709,7 @@ result = cached_call(
 
 ---
 
-## 16. Recetas de Investigación
+## 17. Recetas de Investigación
 
 Flujos de trabajo de extremo a extremo combinando varias funciones de ScannUs.
 
@@ -1475,13 +1765,20 @@ El planificador invocará `wayback_diff` y `wayback_extract` en secuencia.
 
 ### Receta 4: Verificar una imagen sospechosa
 
-Alguien te envió una foto de "[Persona X]". Verifica que sea auténtica.
+Alguien te envió una foto de "[Persona X]". Verifica si es original o reutilizada en otros sitios, o compárala directamente con una foto de referencia conocida.
 
 ```bash
+# Consulta inversa rápida sobre URL pública
 python main.py -rev https://example.com/sospechosa.jpg
+
+# Búsqueda facial en la web desde foto local con verificación ArcFace + PDQ Dihedral
+python main.py --vision-web-search ./sospechosa.jpg --vision-hint "Persona X" --vision-report verificar.html
+
+# Comparación forense directa 1:1 frente a un retrato de referencia conocido
+python main.py --vision-compare ./sospechosa.jpg ./referencia_conocida.jpg --vision-report comparacion.html
 ```
 
-La imagen inversa multi-motor devuelve coincidencias de TinEye, Bing Visual, Yandex, más URLs de búsqueda manual. Si TinEye devuelve apariciones previas de la imagen (con marcas temporales), la imagen no es original.
+La búsqueda inversa multi-motor muestra apariciones previas (con fechas cuando están disponibles), mientras que `--vision-web-search` y `--vision-compare` verifican la identidad localmente con `PDQ` Dihedral D4 de 256 bits y aumento por espejo en ArcFace.
 
 ### Receta 5: Auditoría de higiene de contraseñas
 
@@ -1510,9 +1807,39 @@ python main.py -q "<consulta original>" --excel traspaso.xlsx --html traspaso.ht
 
 El colega luego puede hacer `--load-case` para retomar exactamente donde lo dejaste.
 
+### Receta 7: Rastrear un cambio de usuario y su red de alias
+
+Objetivo: un sujeto usaba `@antiguo_handle` en una plataforma; rastrear cuentas renombradas, identidades enlazadas y cruces entre casos.
+
+```bash
+python main.py --identity-graph antiguo_handle --max-pivots 2 --cross-cases --ai
+```
+
+Revisa la tabla de evidencias Noisy-OR en la terminal y abre el grafo HTML interactivo de Pyvis generado en `outputs/graphs/`.
+
+### Receta 8: Localizar dónde aparecen las fotos de un sujeto y monitorear un sitio o feed RSS
+
+```bash
+# 1. Ingestar fotos de referencia en un caso y fijar el clúster principal a la Watchlist
+python main.py --vision-ingest ./refs_sujeto --vision-case caso-alfa
+python main.py --vision-clusters --vision-case caso-alfa
+python main.py --vision-watch-add cluster:1 --vision-watch-label "Sujeto Alfa"
+
+# 2. Buscar en motores de imagen inversa y buscadores web con verificación biométrica local
+python main.py --vision-web-search cluster:1 --vision-hint "Sujeto Alfa" \
+  --vision-case caso-alfa --vision-report caza_web.html
+
+# 3. Escanear el sitio web o el feed RSS de una organización buscando apariciones coincidentes
+python main.py --vision-crawl-domain https://example.org --vision-target cluster:1 --vision-max-depth 2
+python main.py --vision-crawl-rss https://example.org/noticias.xml --vision-target cluster:1
+
+# 4. Identificar asociados recurrentes y exportar un dossier HTML offline único
+python main.py --vision-associates cluster:1 --vision-case caso-alfa --vision-report dossier.html
+```
+
 ---
 
-## 17. Solución de Problemas
+## 18. Solución de Problemas
 
 ### "Firefox no encontrado" / "falta geckodriver"
 
@@ -1595,7 +1922,7 @@ SCANNUS_CACHE_DISABLE=1 python main.py …
 ### "Módulo no encontrado: phonenumbers" / "Módulo no encontrado: pycryptodome"
 
 ```bash
-pip install -r requirements.txt
+pip install -e .
 ```
 
 Si estás en Termux y un wheel no compila, prueba:
@@ -1629,9 +1956,26 @@ python main.py … 2>/dev/null         # suprimir avisos
 python main.py … 2>&1 | tail -n 20   # solo las últimas 20 líneas
 ```
 
+### "Dependencias opcionales de Inteligencia Visual no instaladas"
+
+Instala el extra `vision` y descarga los pesos ONNX verificados:
+
+```bash
+pip install -e ".[vision]"
+python main.py --vision-pull-models
+```
+
+### Los fotogramas de vídeo se omiten en `--vision-ingest`
+
+Instala `ffmpeg` en tu `PATH` (p. ej. `sudo apt install ffmpeg` o `brew install ffmpeg`). Las imágenes estáticas no requieren `ffmpeg`.
+
+### "URL privada o loopback bloqueada" (protección SSRF)
+
+Por defecto ScannUs bloquea peticiones HTTP salientes hacia direcciones privadas, loopback y link-local (`127.0.0.0/8`, `10.0.0.0/8`, `169.254.0.0/16`, etc.). Si estás inspeccionando intencionalmente un servidor local de laboratorio, pasa `--allow-private`.
+
 ---
 
-## 18. Preguntas Frecuentes
+## 19. Preguntas Frecuentes
 
 **P: ¿Es legal usar ScannUs?**
 
@@ -1663,8 +2007,10 @@ Estimaciones aproximadas para uso moderado (50 investigaciones/mes):
 | Tavily | 1.000 créditos gratis al mes; cada búsqueda de ScannUs gasta 1 |
 | Exa | $10 de crédito gratis al mes; $0,007 por búsqueda de hasta 10 resultados y $0,001 por cada resultado adicional |
 | Shodan | $59/mes por el plan básico |
+| SerpApi (opcional) | Capa gratuita (100 búsquedas/mes) para Google Lens y búsqueda facial web |
+| Inteligencia Visual (local) | $0 — rostros ONNX, PDQ, CLIP, comparación, sociometría, Watchlist y rastreos se ejecutan en local |
 
-Puedes ejecutar ScannUs con **cero servicios de pago** quedándote con DuckDuckGo + endpoints gratuitos de HIBP + Ollama para IA.
+Puedes ejecutar ScannUs con **cero servicios de pago** quedándote con DuckDuckGo + endpoints gratuitos de HIBP + Inteligencia Visual local + Ollama para IA.
 
 **P: ¿La caché hará que me pierda resultados nuevos?**
 
@@ -1687,7 +2033,7 @@ RUN wget https://github.com/mozilla/geckodriver/releases/download/v0.34.0/geckod
     && mv geckodriver /usr/local/bin/
 WORKDIR /app
 COPY . .
-RUN pip install -r requirements.txt
+RUN pip install .
 RUN python -m spacy download en_core_web_lg
 CMD ["python", "main.py", "-i"]
 ```
@@ -1705,7 +2051,7 @@ Regístralo en `cli/actions.py:get_search_engine()` y en `cli/menus.py:_ENGINE_C
 
 **P: ¿Cómo añado un nuevo proveedor de IA?**
 
-Implementa una clase con `generate(prompt)` + `stream(prompt, render)` en `core/ai_agent.py`. Regístrala en `cli/menus.py:select_ia_agent()`. El proveedor debe:
+Implementa una clase con `generate(prompt)` + `stream(prompt, render)` en `core/providers.py` (re-exportado por `core/ai_agent.py`). Regístrala en `cli/menus.py:select_ia_agent()`. El proveedor debe:
 
 1. Producir trozos de texto desde `stream()`
 2. Devolver la cadena unida desde `generate()`
@@ -1713,9 +2059,9 @@ Implementa una clase con `generate(prompt)` + `stream(prompt, render)` en `core/
 **P: ¿Cómo añado una nueva herramienta al Planificador de Consultas con IA?**
 
 1. Implementa la función en el módulo apropiado (`analysis/`, `search/`, etc.)
-2. Añade una entrada de catálogo en `core/ai_agent.py:TOOL_CATALOG` con `desc` y `args`
+2. Añade una entrada de catálogo en `core/planner.py:TOOL_CATALOG` con `desc` y `args`
 3. Escribe una función `_dispatch_<nombre>(args, ia_agent)` que devuelva `{status, summary, data}`
-4. Regístrala en `core/ai_agent.py:TOOL_DISPATCH`
+4. Regístrala en `core/planner.py:TOOL_DISPATCH`
 
 Eso es todo — el planificador la auto-descubrirá desde `TOOL_CATALOG`.
 
@@ -1738,19 +2084,25 @@ Todas las llamadas cacheadas funcionan transparentemente — no necesitas conect
 
 ---
 
-## 19. Glosario
+## 20. Glosario
 
 | Término | Definición |
 |---|---|
+| **ArcFace / SCRFD** | Detector facial ONNX (SCRFD) y extractor de embeddings faciales de 512 dimensiones (ArcFace) ejecutados en local para verificación y clustering biométrico |
 | **CDX** | API de índice de capturas de Internet Archive |
+| **CLIP** | Contrastive Language-Image Pretraining — modelo local de embeddings visión-texto usado para búsqueda de imágenes en lenguaje natural y respaldo visual sin rostros |
 | **CT log** | Certificate Transparency log — registro público y append-only de certs TLS emitidos. crt.sh es un frontend. |
 | **Deep search** | Modo `--deep` de ScannUs: buscar, luego rastrear cada URL de resultado y extraer PII |
+| **Dihedral D4** | Las 8 orientaciones de simetría plana de una imagen (rotaciones y reflejos horizontales/verticales), usadas por `PDQ` para detectar reposts espejados o rotados |
 | **DKIM** | DomainKeys Identified Mail — autenticación de email vía claves públicas publicadas en DNS |
 | **Dork** | Una consulta de búsqueda que usa operadores avanzados (`site:`, `filetype:`, etc.) para encontrar contenido no obvio |
 | **EIP-55** | Esquema de checksum mixed-case para direcciones Ethereum |
 | **HIBP** | Have I Been Pwned — base de datos de inteligencia de brechas de Troy Hunt |
 | **k-anonimato** | Consulta que preserva la privacidad: enviar un prefijo de hash, comparar el sufijo localmente. Usado por Pwned Passwords. |
+| **MIH256** | Multi-Index Hashing sobre hashes `PDQ` binarios de 256 bits (16 cubetas de 16 bits) para búsqueda exacta rápida de cuasi-duplicados |
+| **Noisy-OR** | Fórmula de agregación probabilística `1 - prod(1 - w_i)` usada por `IdentityGraph` para combinar señales independientes de correlación de forma transparente |
 | **OSINT** | Open-Source Intelligence: recolección de información de fuentes públicas |
+| **PDQ** | Hash perceptual de imágenes de 256 bits de Meta, robusto frente a redimensionado, recompresión y ediciones menores |
 | **PEM** | Privacy-Enhanced Mail — formato de texto para claves criptográficas (bloques `-----BEGIN…-----`) |
 | **PII** | Personally Identifiable Information (información personalmente identificable) |
 | **Plan** | Investigación paso a paso ejecutada por el Planificador de Consultas con IA |
@@ -1758,6 +2110,7 @@ Todas las llamadas cacheadas funcionan transparentemente — no necesitas conect
 | **ReAct** | Reasoning + Acting: un patrón de agente LLM que intercala planificación, acción y observación |
 | **SAN** | Subject Alternative Name — nombres de host adicionales cubiertos por un cert TLS |
 | **SPF / DMARC** | Autenticación de email vía registros DNS TXT |
+| **SSRF** | Server-Side Request Forgery — mitigado bloqueando destinos salientes privados/loopback/link-local salvo que se pase `--allow-private` |
 | **TUI** | Text User Interface (la interfaz interactiva de menús) |
 | **WAL** | Write-Ahead Log — modo journal de SQLite que permite lecturas concurrentes |
 | **Wayback** | El servicio de capturas de Internet Archive |

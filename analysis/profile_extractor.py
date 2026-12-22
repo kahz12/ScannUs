@@ -701,15 +701,44 @@ def hamming_distance(hex_a: str, hex_b: str) -> int:
     return (int(hex_a, 16) ^ int(hex_b, 16)).bit_count()
 
 
+def _compute_pdq_from_bytes(image_bytes: bytes) -> tuple[str | None, int]:
+    """
+    Compute a 256-bit PDQ perceptual hash and quality score from *image_bytes*
+    when ``pdqhash`` and Pillow are installed; returns ``(None, 0)`` otherwise.
+    """
+    try:
+        import numpy as np  # type: ignore
+        import pdqhash  # type: ignore
+        from PIL import Image, ImageOps  # type: ignore
+        from analysis.vision.hashing import normalize_pdq_hex
+    except ImportError:
+        return None, 0
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            img = ImageOps.exif_transpose(img).convert("RGB")
+            if img.width > 512 or img.height > 512:
+                img.thumbnail((512, 512), Image.Resampling.BILINEAR)
+            arr = np.asarray(img, dtype=np.uint8)
+        raw_hash, quality = pdqhash.compute(arr)
+        return normalize_pdq_hex(raw_hash), int(round(float(quality)))
+    except Exception:
+        return None, 0
+
+
 def compute_avatar_fingerprint(image_bytes: bytes) -> dict | None:
-    """Returns ``{sha256, dhash, size}`` for *image_bytes*, or ``None`` if empty."""
+    """Returns ``{sha256, dhash, size}`` (+ ``pdq_hex``, ``pdq_quality`` when pdqhash is installed)."""
     if not image_bytes:
         return None
-    return {
+    fp: dict = {
         "sha256": hashlib.sha256(image_bytes).hexdigest(),
         "dhash":  _compute_dhash_hex(image_bytes),
         "size":   len(image_bytes),
     }
+    pdq_hex, pdq_q = _compute_pdq_from_bytes(image_bytes)
+    if pdq_hex:
+        fp["pdq_hex"] = pdq_hex
+        fp["pdq_quality"] = pdq_q
+    return fp
 
 
 def fetch_avatar_fingerprint(image_url: str) -> dict | None:

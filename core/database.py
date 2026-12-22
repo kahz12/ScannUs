@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Iterator
 from cli.ui import console, THEME
-from core.config import DIR_CASES
+from core.config import DIR_CASES, DIR_VISION
 
 
 class DBManager:
@@ -355,6 +355,26 @@ class DBManager:
                             record(case_name, kind, val)
         except Exception as e:
             console.print(f"  [{THEME['ERROR']}]✘[/]  Error checking cross-case matches: {e}")
+
+        # Enrich cross-case correlation with visual intelligence DB if present
+        vision_db = os.path.join(DIR_VISION, "vision.db")
+        avatar_shas = list(targets.get("avatar") or ())
+        avatar_pdqs = [v for v in (selectors.get("avatar_pdqs") or []) if v]
+        face_embs = list(selectors.get("face_embeddings") or ())
+        if (avatar_shas or avatar_pdqs or face_embs) and os.path.isfile(vision_db):
+            try:
+                from analysis.vision.store import VisionStore
+                vstore = VisionStore(vision_db)
+                vhits = vstore.find_cross_case_visual_matches(
+                    sha256s=avatar_shas,
+                    pdq_hexes=avatar_pdqs,
+                    face_embeddings=face_embs,
+                    exclude_case=exclude_case or "",
+                )
+                for vh in vhits:
+                    record(vh["case_name"], vh["kind"], vh["value"])
+            except Exception as e:
+                console.print(f"  [{THEME['ERROR']}]✘[/]  Vision cross-case lookup failed: {e}")
         return matches
 
     # ------------------------------------------------------------------

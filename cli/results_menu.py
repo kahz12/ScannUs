@@ -33,6 +33,7 @@ _URL_ACTION_CHOICES = [
     ("Scan web technologies",      "tech",         "Wappalyzer"),
     ("Download file",              "file",         "Direct HTTP"),
     ("Download media",             "media",        "Images · Video · Audio"),
+    ("Visual intelligence ingest", "vision",       "PDQ · Faces · CLIP · EXIF"),
     ("Capture screenshot",         "screenshot",   "Headless browser"),
     ("Wayback Machine",            "wayback",      "Timeline · fetch · PII · diff"),
     ("Deep AI analysis",           "deep-ai",      "LLM"),
@@ -205,6 +206,15 @@ def process_selected_url(url: str, ia_agent=None) -> None:
                 download_media(url, zip_name, media_type=media_type, use_selenium=use_selenium)
             except Exception as e:
                 print_error(str(e))
+
+        elif action == "vision":
+            from analysis.vision.cli_actions import run_vision_ingest
+            case_name = (
+                state.CURRENT_CASE.get("name", "")
+                if isinstance(state.CURRENT_CASE, dict)
+                else ""
+            )
+            run_vision_ingest(url, case_name=case_name, process=True)
 
         elif action == "screenshot":
             from analysis.advanced_osint import take_screenshot

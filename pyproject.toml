@@ -18,9 +18,54 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
     "Topic :: Security",
 ]
-# Runtime deps are read from requirements.txt so there is a single, pinned
-# source of truth (see [tool.setuptools.dynamic] below).
-dynamic = ["dependencies"]
+# Runtime dependencies — version-pinned for reproducible installs (PEP 621).
+# Versions reflect the set the project is developed and tested against; AI SDKs
+# in particular ship breaking changes frequently.
+dependencies = [
+    # Core HTTP & async
+    "requests==2.33.1",
+    "aiohttp==3.14.4",
+    # AI providers (Ollama uses plain HTTP — no SDK required)
+    "openai==2.38.0",
+    "google-genai==2.6.0",
+    "anthropic==0.104.1",
+    # Configuration
+    "python-dotenv==1.2.2",
+    # TUI / rendering
+    "rich==15.0.0",
+    "questionary==2.1.1",
+    "pyvis==0.3.2",
+    # HTML / web extraction
+    "beautifulsoup4==4.14.3",
+    "trafilatura==2.0.0",
+    "readability-lxml==0.8.4.1",
+    # Browser automation
+    "selenium==4.44.0",
+    "playwright==1.64.1",
+    # Search / scraping helpers
+    "phonenumbers==9.0.30",
+    "yt-dlp==2026.7.4",
+    # Domain / network OSINT
+    "dnspython==2.9.0",
+    "python-whois==0.9.6",
+    # Crypto / checksum primitives
+    "pycryptodome==3.23.0",
+    # Document / file metadata
+    "pypdf==6.21.4",
+    "python-docx==1.2.0",
+    "openpyxl==3.1.5",
+    "exifread==3.5.1",
+    # Web fingerprinting
+    "wappalyzer==2.0.4",
+    "webtech==1.3.4",
+    # PII detection (optional spaCy model: python -m spacy download en_core_web_lg)
+    "presidio-analyzer==2.2.366",
+    # Username enumeration (Maigret skipped on Android/Termux: no aarch64 wheels)
+    "sherlock-project==0.16.0",
+    "maigret==0.6.6; sys_platform != 'android'",
+    # Email enumeration
+    "holehe==1.61",
+]
 
 [project.optional-dependencies]
 # Dev/test tooling — install with:  pip install -e ".[dev]"
@@ -54,6 +99,15 @@ osint = [
     "wappalyzer==2.0.4",
     "webtech==1.3.4",
 ]
+vision = [
+    "numpy>=2.0,<3.0",
+    "Pillow>=11.0,<14.0",
+    "opencv-python-headless>=4.10,<6.0",
+    "onnxruntime>=1.24.2,<2.0",
+    "pdqhash>=0.2.10,<1.0",
+    "fastembed>=0.7.0,<1.0",
+    "sqlite-vec>=0.1.6,<1.0",
+]
 
 [project.urls]
 Homepage = "https://github.com/kahz12/scannus"
@@ -68,9 +122,6 @@ py-modules = ["main"]
 [tool.setuptools.packages.find]
 include = ["cli*", "core*", "search*", "analysis*", "utils*"]
 exclude = ["tests*", "outputs*", "spacy-env*", "docs*"]
-
-[tool.setuptools.dynamic]
-dependencies = { file = ["requirements.txt"] }
 
 # ---------------------------------------------------------------------------
 # Ruff — linter/formatter

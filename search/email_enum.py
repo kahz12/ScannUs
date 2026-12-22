@@ -15,7 +15,7 @@ Backend invocation: Holehe runs in-process. ScannUs imports its service
 checks and awaits them with Holehe's own ``launch_module`` under trio, so
 the ``holehe`` command line never starts. That command line runs
 ``pip3 install --upgrade holehe`` whenever PyPI has a newer release, which
-would replace the version pinned in requirements.txt. Results are unified
+would replace the version pinned in pyproject.toml. Results are unified
 into a stable schema, rendered as a Rich table, persisted as a JSON report
 to ``DIR_REPORTS``, and cached in the persistent SQLite cache under the
 ``email_enum`` namespace (12h TTL) so repeat investigations on the same

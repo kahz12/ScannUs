@@ -52,7 +52,11 @@ def show_custom_help(parser: argparse.ArgumentParser) -> None:
 
         for action in actions:
             opts     = ", ".join(action.option_strings)
-            metavar  = action.metavar or ("FLAG" if action.nargs == 0 else "VALUE")
+            raw_mv   = action.metavar
+            if isinstance(raw_mv, tuple):
+                metavar = " ".join(str(x) for x in raw_mv)
+            else:
+                metavar = raw_mv or ("FLAG" if action.nargs == 0 else "VALUE")
             tbl.add_row(opts, action.help or "", metavar)
 
         console.print(
@@ -79,7 +83,11 @@ def show_custom_help(parser: argparse.ArgumentParser) -> None:
         ("Guided multi-parameter search",
          'python main.py -n "John Doe" -u "jdoe88" --engine brave'),
         ("Media scraper pipeline",
-         'python main.py --media-scrape "https://example.com/gallery"'),
+         'python main.py --media-scrape "https://example.com/gallery" --index-vision'),
+        ("Local visual semantic search",
+         'python main.py --vision-search-text "red motorcycle"'),
+        ("Web facial discovery + local verification",
+         'python main.py --vision-web-search ./photos --vision-hint "Jane Doe" --vision-report hunt.html'),
         ("Interactive TUI mode",
          'python main.py -i'),
         ("Deep extraction + Excel export",
@@ -210,7 +218,91 @@ def get_parser() -> argparse.ArgumentParser:
     # ── Media ─────────────────────────────────────────────────────────────
     media = parser.add_argument_group("Media Processing")
     media.add_argument("--media-scrape", type=str, metavar="URL",
-                       help="Scrape and archive all media assets from a remote URL.")
+                       help="Scrape and persist all media assets from a remote URL into the content store.")
+    media.add_argument("--zip", action="store_true",
+                       help="With --media-scrape, also package downloaded assets into a .zip archive.")
+    media.add_argument("--index-vision", action="store_true",
+                       help="With --media-scrape, register downloaded media into the Visual Intelligence cascade.")
+
+    # ── Visual Intelligence (local-first) ─────────────────────────────────
+    vision = parser.add_argument_group("Visual Intelligence")
+    vision.add_argument("--vision-ingest", type=str, metavar="PATH_OR_URL",
+                        help="Ingest a file, directory, or URL into the visual cascade (SHA-256 → EXIF → PDQ → ONNX).")
+    vision.add_argument("--vision-process", action="store_true",
+                        help="Drain pending Tier 3A (Faces) and Tier 3B (CLIP) queues sequentially.")
+    vision.add_argument("--vision-search-text", type=str, metavar='"QUERY"',
+                        help="Natural-language CLIP semantic search across indexed local images/keyframes.")
+    vision.add_argument("--vision-search-image", type=str, metavar="PATH_OR_URL",
+                        help="Hybrid visual lookup (SHA-256 + PDQ + CLIP similarity) against local media.")
+    vision.add_argument("--vision-search-face", type=str, metavar="PATH_OR_URL",
+                        help="Biometric face lookup returning calibrated high/review-required matches.")
+    vision.add_argument("--vision-web-search", type=str, metavar="TARGET",
+                        help="Search the web for a local photo, folder, URL, or cluster:<id> and verify faces locally.")
+    vision.add_argument("--vision-associates", type=str, metavar="CLUSTER_OR_PATH",
+                        help="Logical-event sociometric co-occurrence analysis (who appears together with target).")
+    vision.add_argument("--vision-compare", nargs=2, metavar=("IMG_A", "IMG_B"),
+                        help="Direct 1:1 SHA-256 + PDQ Dihedral + ArcFace (+ 0-face CLIP) comparison with bounding boxes.")
+    vision.add_argument("--vision-crawl-domain", type=str, metavar="URL",
+                        help="Bounded root-domain visual crawler (robots.txt + sitemap.xml + BFS + 14d no-face cache).")
+    vision.add_argument("--vision-crawl-rss", type=str, metavar="URL_OR_FILE",
+                        help="Scan RSS/Atom feed(s) for target faces or index face-bearing images locally.")
+    vision.add_argument("--vision-target", type=str, default="", metavar="TARGET",
+                        help="With --vision-crawl-domain / --vision-crawl-rss, target photo/folder/cluster:<id> to hunt.")
+    vision.add_argument("--vision-max-depth", type=int, default=2, metavar="N",
+                        help="With --vision-crawl-domain, max BFS link depth (0..5, default: 2).")
+    vision.add_argument("--vision-max-pages", type=int, default=30, metavar="N",
+                        help="With --vision-crawl-domain, max pages to fetch (1..200, default: 30).")
+    vision.add_argument("--include-subdomains", action="store_true",
+                        help="With --vision-crawl-domain, follow links on subdomains of the root domain.")
+    vision.add_argument("--ignore-robots", action="store_true",
+                        help="With --vision-crawl-domain, ignore robots.txt Disallow rules (opt-in).")
+    vision.add_argument("--vision-watch-add", type=str, metavar="TARGET",
+                        help="Pin a cluster:<id>, photo, or folder to the persistent biometric Watchlist.")
+    vision.add_argument("--vision-watch-label", type=str, default="", metavar='"ALIAS"',
+                        help="With --vision-watch-add, human-readable label for the watchlist target.")
+    vision.add_argument("--vision-watch-list", action="store_true",
+                        help="List active Watchlist targets and unreviewed/confirmed alerts.")
+    vision.add_argument("--vision-watch-remove", type=int, metavar="TARGET_ID",
+                        help="Remove a target from the persistent Watchlist.")
+    vision.add_argument("--vision-watch-review", nargs=2, metavar=("HIT_ID", "DECISION"),
+                        help="Mark a watchlist hit as confirm or dismiss (suppresses repeat alerts).")
+    vision.add_argument("--vision-cluster-label", nargs=2, metavar=("CLUSTER_ID", "LABEL"),
+                        help="Assign a persistent human-readable alias to a face cluster.")
+    vision.add_argument("--vision-cluster-merge", nargs=2, type=int, metavar=("KEEP_ID", "DROP_ID"),
+                        help="Manually merge two split face clusters into KEEP_ID.")
+    vision.add_argument("--vision-cluster-exclude", type=int, metavar="FACE_ID",
+                        help="Split FACE_ID out of its cluster and record persistent CANNOT_LINK constraints.")
+    vision.add_argument("--vision-dupes", action="store_true",
+                        help="Non-destructive forensic clustering of perceptual near-duplicates & mirrored reposts.")
+    vision.add_argument("--pdq-threshold", type=str, default="90%", metavar="PCT_OR_BITS",
+                        help="With --vision-dupes, similarity threshold in %% or Hamming bits (e.g. '90%%' or '25b').")
+    vision.add_argument("--no-dihedral", action="store_true",
+                        help="With --vision-dupes, disable 8-way D4 mirror/rotation matching.")
+    vision.add_argument("--vision-prune", action="store_true",
+                        help="Purge orphaned vision.db rows whose stored media files no longer exist on disk.")
+    vision.add_argument("--vision-merge", type=str, metavar="OTHER_VISION_DB",
+                        help="Merge an external vision.db into the local index (hardlink-first, zero re-inference).")
+    vision.add_argument("--vision-hint", type=str, default="", metavar='"TEXT"',
+                        help="With --vision-web-search, optional name/handle/domain hint for Tavily/Exa/Brave/DDG image discovery.")
+    vision.add_argument("--vision-max-probes", type=int, default=3, metavar="N",
+                        help="With --vision-web-search, max reference photos to probe from a folder/cluster (default: 3).")
+    vision.add_argument("--vision-clusters", action="store_true",
+                        help="List recurring face clusters across indexed media.")
+    vision.add_argument("--vision-report", type=str, metavar="FILE.html",
+                        help="Export a self-contained offline HTML Visual Intelligence report.")
+    vision.add_argument("--vision-pull-models", action="store_true",
+                        help="Pre-download and SHA-256-verify ONNX face & CLIP models into outputs/cache/models/.")
+    vision.add_argument("--vision-case", type=str, default="", metavar="NAME",
+                        help="Optional case scope/tag for Visual Intelligence commands.")
+    vision.add_argument("--no-clip", action="store_true",
+                        help="Skip Tier 3B CLIP semantic indexing during --vision-ingest / --vision-process.")
+    vision.add_argument("--no-faces", action="store_true",
+                        help="Skip Tier 3A face biometrics during --vision-ingest / --vision-process.")
+    vision.add_argument("--det-size", type=int, default=640, metavar="N",
+                        help="SCRFD face detector resolution NxN (default: 640; e.g. 960 for crowd photos).")
+    vision.add_argument("--face-profile", type=str, default="fast",
+                        choices=["fast", "high_precision"], metavar="PROFILE",
+                        help="Face embedder profile: fast (MobileFaceNet) | high_precision (ArcFace R50).")
 
     # ── Domain / Network OSINT ────────────────────────────────────────────
     domain = parser.add_argument_group("Domain & Network OSINT")

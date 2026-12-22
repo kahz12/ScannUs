@@ -32,14 +32,29 @@ env/
 .env/
 ENV/
 venv.bak/
+spacy-env/
 
 # ----------------------------------------------------------
-# Databases & session state
+# Databases, WAL journals & session state
 # ----------------------------------------------------------
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
 *.sqlite3
 cases.db
+vision.db
+
+# ----------------------------------------------------------
+# Local ML / ONNX model weights & caches
+# ----------------------------------------------------------
+*.onnx
+*.onnx.data
+.fastembed_cache/
+fastembed_cache/
 
 # ----------------------------------------------------------
 # Outputs & generated files
@@ -82,6 +97,7 @@ MANIFEST
 # ----------------------------------------------------------
 .pytest_cache/
 .coverage
+.coverage.*
 htmlcov/
 .tox/
 

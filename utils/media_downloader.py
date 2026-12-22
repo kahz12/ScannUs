@@ -838,15 +838,64 @@ def _download_batch_sync(
     return success, skip, error
 
 
+def _persist_temp_to_store(
+    temp_dir: str,
+    store_dir: str,
+    *,
+    source_url: str = "",
+    index_vision: bool = False,
+    case_name: str = "",
+) -> list[str]:
+    """
+    Copy deduplicated files from *temp_dir* into the content-addressed store
+    ``<store_dir>/<sha256[:2]>/<sha256><ext>`` (``0o700``/``0o600``).
+    Optionally ingests every persisted asset into :class:`VisionPipeline`.
+    """
+    from analysis.vision.hashing import persist_to_content_store
+
+    stored_paths: list[str] = []
+    for root, _, files in os.walk(temp_dir):
+        for name in sorted(files):
+            full = os.path.join(root, name)
+            try:
+                _, stored, _ = persist_to_content_store(full, store_dir)
+                stored_paths.append(stored)
+            except OSError as exc:
+                _log.debug("Could not persist %s to content store: %s", full, exc)
+
+    if index_vision and stored_paths:
+        try:
+            from analysis.vision.config import VisionConfig
+            from analysis.vision.pipeline import VisionPipeline
+
+            cfg = VisionConfig(store_dir=store_dir)
+            pipe = VisionPipeline(cfg)
+            for path in stored_paths:
+                try:
+                    pipe.ingest_file(path, case_name=case_name, source_url=source_url)
+                except Exception as exc:
+                    _log.debug("Vision ingest skipped for %s: %s", path, exc)
+            print_info(f"Registered {len(stored_paths)} asset(s) in Visual Intelligence store.")
+        except Exception as exc:
+            print_warn(f"Visual Intelligence indexing skipped: {exc}")
+
+    return stored_paths
+
+
 def download_media(
-    url:          str,
-    output_path:  str  = "media_download.zip",
-    media_type:   str  = "all",
-    use_selenium: bool = False,
-    max_workers:  int  = 8,
-    min_size:     int  = MIN_FILE_SIZE_BYTES,
-    use_async:    bool = False,
-    verify_ssl:   bool = True,
+    url:           str,
+    output_path:   str | None = "media_download.zip",
+    media_type:    str  = "all",
+    use_selenium:  bool = False,
+    max_workers:   int  = 8,
+    min_size:      int  = MIN_FILE_SIZE_BYTES,
+    use_async:     bool = False,
+    verify_ssl:    bool = True,
+    *,
+    persist_store: bool = True,
+    create_zip:    bool | None = None,
+    index_vision:  bool = False,
+    case_name:     str = "",
 ) -> bool:
     """
     Orchestrates media scraping and parallel downloading from a target URL.
@@ -885,7 +934,12 @@ def download_media(
         console.print(f"[bold red]Media scrape blocked:[/bold red] {e}")
         return False
 
-    output_zip_path = os.path.join(DIR_MEDIA, os.path.basename(output_path))
+    want_zip = bool(output_path) if create_zip is None else bool(create_zip)
+    output_zip_path = (
+        os.path.join(DIR_MEDIA, os.path.basename(output_path))
+        if output_path
+        else os.path.join(DIR_MEDIA, "media_download.zip")
+    )
 
     headers = {
         "User-Agent": (
@@ -1041,14 +1095,28 @@ def download_media(
         if media_type in ("videos", "all"):
             _print_video_metadata_table(os.path.join(temp_dir, "videos"))
 
-        # Compress all assets preserving subdirectory structure
-        print_info(f"Compressing → {output_zip_path}")
-        with zipfile.ZipFile(output_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zipf:
-            for root, _, files in os.walk(temp_dir):
-                for file in files:
-                    full_path = os.path.join(root, file)
-                    arcname   = os.path.relpath(full_path, temp_dir)
-                    zipf.write(full_path, arcname=arcname)
+        # Persist deduplicated files in content-addressed store for deferred vision queues
+        if persist_store:
+            store_dir = os.path.join(DIR_MEDIA, "store")
+            stored = _persist_temp_to_store(
+                temp_dir,
+                store_dir,
+                source_url=url,
+                index_vision=index_vision,
+                case_name=case_name,
+            )
+            if stored and not want_zip:
+                print_success(f"{len(stored)} file(s) saved to content store → {store_dir}")
 
-        print_success(f"{success_count} file(s) archived → {output_zip_path}")
+        if want_zip:
+            # Compress all assets preserving subdirectory structure
+            print_info(f"Compressing → {output_zip_path}")
+            with zipfile.ZipFile(output_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zipf:
+                for root, _, files in os.walk(temp_dir):
+                    for file in files:
+                        full_path = os.path.join(root, file)
+                        arcname   = os.path.relpath(full_path, temp_dir)
+                        zipf.write(full_path, arcname=arcname)
+
+            print_success(f"{success_count} file(s) archived → {output_zip_path}")
         return True
