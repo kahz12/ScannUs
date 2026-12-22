@@ -139,14 +139,30 @@ class TestMoveToBrave:
         assert brave_keys == ["brave-key"]
         assert "Brave" in warnings[0]
 
+        # A follow-up query during cooldown jumps straight to Brave without warning again
+        assert actions.get_search_engine("duckduckgo", 1, 1, QUERY) == [RESULT]
+        assert len(warnings) == 1
+        assert len(brave_keys) == 2
+
     def test_blocked_duckduckgo_without_a_key_stays_an_error(self, monkeypatch):
         monkeypatch.delenv("BRAVE_API_KEY", raising=False)
-        brave_keys = stub_engines(monkeypatch, SearchBlockedError("blocked"))
+        calls = []
+
+        class CountingDDG:
+            def search(self, query, pages, start_page):
+                calls.append(query)
+                raise SearchBlockedError("blocked")
+
+        monkeypatch.setattr(actions, "DuckDuckGoSearch", CountingDDG)
 
         with pytest.raises(SearchBlockedError):
-            actions.get_search_engine("duckduckgo", 1, 1, QUERY)
+            actions._search_with_or("duckduckgo", 1, 1, "a OR b OR c")
 
-        assert brave_keys == []
+        # Stopped after the very first blocked branch and entered cooldown
+        assert calls == ["a"]
+        with pytest.raises(SearchBlockedError, match="cooling down"):
+            actions.get_search_engine("duckduckgo", 1, 1, "d")
+        assert calls == ["a"]
 
     def test_working_duckduckgo_spends_no_brave_credit(self, monkeypatch):
         monkeypatch.setenv("BRAVE_API_KEY", "brave-key")

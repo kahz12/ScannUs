@@ -35,7 +35,12 @@ def case_snapshot() -> dict:
 
 
 def _has_content(case: dict) -> bool:
-    return bool(case.get("results") or case.get("evidence") or case.get("investigation"))
+    return bool(
+        case.get("results")
+        or case.get("evidence")
+        or case.get("investigation")
+        or case.get("identity_graph")
+    )
 
 
 def save_case_as(name: str) -> bool:

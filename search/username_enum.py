@@ -35,7 +35,10 @@ from cli.ui import (
 )
 from core.cache import get_cache
 from core.config import DIR_REPORTS
+from core.logging_setup import get_logger
 from core.throttle import get_bucket, throttled
+
+_log = get_logger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -85,13 +88,14 @@ def _run_sherlock(username: str, timeout: int = 20) -> list[dict]:
     with tempfile.TemporaryDirectory() as tmp:
         cmd = [
             _SHERLOCK_BIN, username,
+            "--local",
             "--csv",
             "--folderoutput", tmp,
             "--timeout", str(timeout),
             "--print-found",
         ]
         try:
-            subprocess.run(
+            proc = subprocess.run(
                 cmd, capture_output=True, text=True,
                 timeout=max(timeout * 30, 600), check=False,
             )
@@ -110,6 +114,12 @@ def _run_sherlock(username: str, timeout: int = 20) -> list[dict]:
                     csv_path = os.path.join(tmp, fn)
                     break
         if not os.path.isfile(csv_path):
+            rc = getattr(proc, "returncode", 0)
+            if rc:
+                err_tail = (getattr(proc, "stderr", "") or "").strip().splitlines()
+                hint = err_tail[-1][:140] if err_tail else f"exit code {rc}"
+                _log.warning("sherlock exited %s without CSV for %r: %s", rc, username, hint)
+                print_warn(f"Sherlock failed ({hint}).")
             return []
 
         results: list[dict] = []
@@ -170,7 +180,7 @@ def _run_maigret(username: str, timeout: int = 20) -> list[dict]:
             "--timeout", str(timeout),
         ]
         try:
-            subprocess.run(
+            proc = subprocess.run(
                 cmd, capture_output=True, text=True,
                 timeout=max(timeout * 60, 1800), check=False,
             )
@@ -189,6 +199,12 @@ def _run_maigret(username: str, timeout: int = 20) -> list[dict]:
                     json_path = os.path.join(tmp, fn)
                     break
         if not os.path.isfile(json_path):
+            rc = getattr(proc, "returncode", 0)
+            if rc:
+                err_tail = (getattr(proc, "stderr", "") or "").strip().splitlines()
+                hint = err_tail[-1][:140] if err_tail else f"exit code {rc}"
+                _log.warning("maigret exited %s without JSON for %r: %s", rc, username, hint)
+                print_warn(f"Maigret failed ({hint}).")
             return []
 
         try:

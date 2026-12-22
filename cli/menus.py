@@ -222,8 +222,9 @@ _MAIN_MENU_CHOICES = [
     ("Findings Hub",           "hub",        "Pivot discovered URLs/domains/emails onward"),
     ("Reverse Image Lookup",   "reverse",    "TinEye · Bing · Yandex · manual URLs"),
     ("Web Technology Scan",    "tech",       "Tech stack fingerprinting"),
-    ("Username Enumeration",   "user-enum",  "Sherlock · 400+ sites"),
-    ("Email Enumeration",      "email-enum", "Holehe · ~120 services"),
+    ("Username Enumeration",   "user-enum",      "Sherlock · 400+ sites"),
+    ("Identity Graph",         "identity-graph", "Deep alias & username-change correlation"),
+    ("Email Enumeration",      "email-enum",     "Holehe · ~120 services"),
     ("Phone Intelligence",     "phone-osint","Carrier · region · line type · footprint"),
     ("Domain Recon",           "recon",      "WHOIS · DNS · TLS · headers · subdomains"),
     ("Breach & Leak Check",    "hibp",       "Have I Been Pwned: accounts · domains · passwords"),
@@ -461,6 +462,61 @@ def _run_username_enum() -> None:
     _offer_hub()
 
 
+def _select_identity_pivots(candidates: list[dict]) -> list[str]:
+    """Interactive picker letting the user choose which candidate aliases to expand."""
+    if not candidates:
+        return []
+    chosen: list[str] = []
+    remaining = list(candidates)
+    while remaining:
+        choices = [
+            ("Auto-expand strong candidates (score >= 45%)", "__auto__", "up to 2 handles"),
+        ]
+        for cand in remaining[:12]:
+            reason = (cand["reasons"][0][:55] if cand.get("reasons") else "")
+            choices.append((
+                f"@{cand['handle']} ({int(cand['score'] * 100)}% · {cand['relation']})",
+                cand["handle"],
+                reason,
+            ))
+        choices.append(("Done — stop expanding", "__done__", ""))
+        pick = select_menu("Expand a related handle?", choices, default="__done__")
+        if pick in (None, "__done__"):
+            break
+        if pick == "__auto__":
+            for cand in remaining:
+                if cand["score"] >= 0.45 and len(chosen) < 2:
+                    chosen.append(cand["handle"])
+            break
+        chosen.append(pick)
+        remaining = [c for c in remaining if c["handle"] != pick]
+    return chosen
+
+
+def _run_identity_graph() -> None:
+    from analysis.identity_graph import investigate_username_identity
+    header_bar("Identity Graph", "Detect related aliases & username changes", glyph="🕸")
+    handle = ask("Seed username / handle")
+    if not handle:
+        print_error("Username cannot be empty.")
+        return
+    backend = select_menu("Enumeration backend", _ENUM_BACKEND_CHOICES, default="auto") or "auto"
+    engine = _select_engine()
+    cross_cases = confirm("Also check matches against other saved cases?", default=False)
+    use_ai = confirm("Use AI for optional free-text rename hints & summary?", default=False)
+    ia_agent = select_ia_agent() if use_ai else None
+
+    investigate_username_identity(
+        handle,
+        backend=backend,
+        engine=engine,
+        select_pivots=_select_identity_pivots,
+        ia_agent=ia_agent,
+        cross_cases=cross_cases,
+    )
+    _offer_hub(ia_agent)
+
+
 def _run_email_enum() -> None:
     from search.email_enum import email_enum
     header_bar("Email Enumeration", "Check ~120 services via Holehe")
@@ -523,8 +579,8 @@ def show_main_menu() -> None:
 def open_loaded_case(ia_agent=None) -> None:
     """
     Opens the most useful interactive view for the currently loaded case:
-    shows any saved investigation report, then opens the results browser if
-    the case has SERP results or the Findings Hub otherwise.
+    shows any saved investigation report or identity graph summary, then opens
+    the results browser if the case has SERP results or the Findings Hub otherwise.
     """
     investigation = (state.CURRENT_CASE.get("investigation")
                      if isinstance(state.CURRENT_CASE, dict) else None)
@@ -533,6 +589,11 @@ def open_loaded_case(ia_agent=None) -> None:
         console.print()
         panel(Markdown(investigation["report"]),
               title="Saved Investigation Report", border="green")
+    saved_graph = (state.CURRENT_CASE.get("identity_graph")
+                   if isinstance(state.CURRENT_CASE, dict) else None)
+    if isinstance(saved_graph, dict) and saved_graph.get("seed_handle"):
+        from analysis.identity_graph import IdentityGraph, render_identity_report
+        render_identity_report(IdentityGraph.from_dict(saved_graph))
     if state.LAST_RESULTS:
         interactive_analysis_menu(state.LAST_RESULTS, ia_agent)
     else:
@@ -563,6 +624,8 @@ def _run_main_choice(choice: str) -> None:
         _run_tech_scan()
     elif choice == "user-enum":
         _run_username_enum()
+    elif choice == "identity-graph":
+        _run_identity_graph()
     elif choice == "email-enum":
         _run_email_enum()
     elif choice == "phone-osint":

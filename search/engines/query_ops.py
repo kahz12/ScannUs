@@ -41,6 +41,44 @@ def query_tokens(query: str) -> list[str]:
     return tokens
 
 
+def _split_top_level_site_or(tokens: list[str]) -> list[str] | None:
+    """
+    Splits top-level ``OR`` clauses when two or more branches are scoped to
+    distinct ``site:`` domains without surrounding parentheses (e.g.
+    ``site:github.com "foo" OR site:x.com "foo"``). Single-token ``OR``
+    precedence would otherwise cross-multiply the ``site:`` filters into
+    unsatisfiable multi-domain queries.
+    """
+    clauses: list[list[str]] = [[]]
+    depth = 0
+    for tok in tokens:
+        if tok == "(":
+            depth += 1
+            clauses[-1].append(tok)
+        elif tok == ")":
+            depth = max(0, depth - 1)
+            clauses[-1].append(tok)
+        elif tok == "OR" and depth == 0:
+            clauses.append([])
+        else:
+            clauses[-1].append(tok)
+    non_empty = [c for c in clauses if c]
+    if len(non_empty) < 2:
+        return None
+    site_clauses = sum(
+        1 for c in non_empty if any(t.lower().startswith("site:") for t in c)
+    )
+    if site_clauses < 2 or not any(len(c) > 1 for c in non_empty):
+        return None
+    expanded: list[str] = []
+    for clause in non_empty:
+        sub = " ".join(clause)
+        expanded.extend(or_alternatives(sub) if "OR" in clause else [sub])
+        if len(expanded) >= OR_EXPANSION_LIMIT:
+            break
+    return list(dict.fromkeys(expanded))[:OR_EXPANSION_LIMIT]
+
+
 def or_alternatives(query: str) -> list[str]:
     """
     Expands ``OR`` into the separate queries it stands for.
@@ -54,6 +92,9 @@ def or_alternatives(query: str) -> list[str]:
     tokens = query_tokens(query)
     if "OR" not in tokens:
         return [query]
+    site_split = _split_top_level_site_or(tokens)
+    if site_split is not None:
+        return site_split
     pos = 0
 
     def atom() -> list[list[str]]:

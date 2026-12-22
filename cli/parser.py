@@ -179,6 +179,15 @@ def get_parser() -> argparse.ArgumentParser:
                         help="Enumerate accounts for a username via Sherlock/Maigret (400+ sites).")
     search.add_argument("--enum-backend", type=str, default="auto", metavar="ENGINE",
                         help="Username enumeration backend: auto | sherlock | maigret (default: auto).")
+    search.add_argument("--identity-graph", metavar="HANDLE",
+                        help="Deep username correlation & handle-change graph (universal metadata, "
+                             "avatars, Wayback, SERP dorks + interactive Pyvis HTML).")
+    search.add_argument("--max-pivots", type=int, default=2, metavar="N",
+                        help="Max candidate handles to auto-expand in --identity-graph (default: 2).")
+    search.add_argument("--cross-cases", action="store_true",
+                        help="With --identity-graph, also check matches against other saved cases.")
+    search.add_argument("--ai", action="store_true",
+                        help="With --identity-graph, enrich alias hints & narrative summary using the configured LLM.")
     search.add_argument("--email-enum", metavar="EMAIL",
                         help="Enumerate service registrations for an email via Holehe (~120 sites).")
     search.add_argument("--email-enum-all", action="store_true",

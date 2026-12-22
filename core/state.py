@@ -19,7 +19,14 @@ LAST_RESULTS = []
 #   "evidence":      list  — values found this session, each with its origin.
 #                            See search.smart_search.build_evidence for the fields.
 #   "investigation": dict  — goal, steps and report of the last planner run.
-CURRENT_CASE = {"search_params": {}, "results": [], "evidence": [], "investigation": None}
+#   "identity_graph": dict — serialised IdentityGraph from username correlation.
+CURRENT_CASE = {
+    "search_params": {},
+    "results": [],
+    "evidence": [],
+    "investigation": None,
+    "identity_graph": None,
+}
 
 
 def add_results(results: list[dict]) -> None:

@@ -13,6 +13,35 @@ from utils.media_downloader import download_media
 from utils.results_parse import ResultsParser, export_report_json
 from core import state
 
+def _auto_select_ia_agent():
+    """
+    Non-interactive AI agent selector for CLI flags like ``--identity-graph --ai``.
+    Picks the first configured cloud provider (Gemini → OpenAI → Anthropic)
+    without prompting; returns ``None`` with a warning when none is configured.
+    """
+    import os
+    from cli.ui import print_warn
+    from core.ai_agent import (
+        AnthropicGenerator,
+        GeminiGenerator,
+        IAAgent,
+        OpenAIGenerator,
+    )
+
+    for env_var, factory in (
+        ("GOOGLE_API_KEY_FOR_GEMINI", GeminiGenerator),
+        ("OPENAI_API_KEY",            OpenAIGenerator),
+        ("ANTHROPIC_API_KEY",         AnthropicGenerator),
+    ):
+        if os.getenv(env_var):
+            try:
+                return IAAgent(factory())
+            except Exception as e:
+                print_warn(f"Could not initialise {factory.__name__}: {e}")
+    print_warn("No AI provider API key found in .env — running without AI enrichment.")
+    return None
+
+
 def _export_results(args, results: list, evidence: list | None) -> None:
     """Writes the export files requested on the command line."""
     rparser = ResultsParser(results, extracted=evidence)
@@ -69,6 +98,7 @@ def main():
         args.reverse,
         getattr(args, "recon", None),
         getattr(args, "username_enum", None),
+        getattr(args, "identity_graph", None),
         getattr(args, "email_enum", None),
         getattr(args, "phone_osint", None),
         getattr(args, "plan", None),
@@ -200,6 +230,26 @@ def main():
         found = username_enum(args.username_enum,
                               backend=getattr(args, "enum_backend", "auto"))
         sys.exit(0 if found is not None else 1)
+
+    # Route: Deep username correlation & handle-change identity graph
+    if getattr(args, "identity_graph", None):
+        from analysis.identity_graph import investigate_username_identity
+        ia_agent = _auto_select_ia_agent() if getattr(args, "ai", False) else None
+        report = investigate_username_identity(
+            args.identity_graph,
+            backend=getattr(args, "enum_backend", "auto"),
+            engine=args.engine,
+            max_pivots=max(0, getattr(args, "max_pivots", 2)),
+            cross_cases=getattr(args, "cross_cases", False),
+            ia_agent=ia_agent,
+        )
+        if report is None:
+            sys.exit(1)
+        if args.json:
+            export_report_json(report, args.json)
+        if args.save_case and not save_case_as(args.save_case):
+            sys.exit(1)
+        sys.exit(0)
 
     # Route: Email enumeration via Holehe (~120 services)
     if getattr(args, "email_enum", None):

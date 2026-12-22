@@ -47,6 +47,7 @@ def test_plan_step_round_trip():
     ("extract_pii", "extract_pii: missing 'url'"),
     ("tech_scan", "tech_scan: missing 'url'"),
     ("username_enum", "username_enum: missing 'username'"),
+    ("identity_graph", "identity_graph: missing 'username'"),
     ("email_enum", "email_enum: missing 'email'"),
     ("phone_osint", "phone_osint: missing 'phone'"),
     ("screenshot", "screenshot: missing 'url'"),
@@ -76,6 +77,8 @@ def test_missing_argument_is_a_failed_step(tool, message):
     ("tech_scan", "analysis.tech_scanner.tech_scan", {"url": "u"}, "tech_scan failed"),
     ("username_enum", "search.username_enum.username_enum", {"username": "alee"},
      "username_enum failed"),
+    ("identity_graph", "analysis.identity_graph.investigate_username_identity",
+     {"username": "alee"}, "identity_graph failed"),
     ("email_enum", "search.email_enum.email_enum", {"email": "a@b.test"}, "email_enum failed"),
     ("phone_osint", "search.phone_osint.phone_lookup", {"phone": "1"}, "phone_osint failed"),
     ("screenshot", "analysis.advanced_osint.take_screenshot", {"url": "u"}, "screenshot failed"),
@@ -196,6 +199,31 @@ class TestIdentityTools:
 
         assert result["summary"] == "username_enum: 1 claimed account(s) for @alee"
         assert [f.value for f in hub.of_kind("url")] == ["https://github.test/alee"]
+
+    def test_identity_graph_reports_ranked_candidates(self, monkeypatch):
+        monkeypatch.setattr("analysis.identity_graph.investigate_username_identity", returns({
+            "seed_handle": "alee",
+            "expanded_handles": ["alee", "alee_new"],
+            "nodes": [
+                {"id": "profile:https://github.com/alee", "kind": "profile",
+                 "value": "https://github.com/alee", "meta": {}},
+            ],
+            "skipped_false_positives": [
+                {"url": "https://ko-fi.com/alee.x", "canonical_url": "https://ko-fi.com/alee"},
+            ],
+            "candidates": [{"handle": "alee_new", "score": 0.90, "relation": "renamed_to"}],
+            "cross_case_matches": [],
+            "html_path": "outputs/graphs/identity_alee.html",
+        }))
+
+        result = dispatch("identity_graph", username="@alee", max_pivots="2", cross_cases="true")
+
+        assert result["status"] == "ok"
+        assert "1 verified profile(s)" in result["summary"]
+        assert "1 false-positive route(s) discarded" in result["summary"]
+        assert "@alee_new (90% renamed_to)" in result["summary"]
+        assert result["data"]["verified_profiles"] == ["https://github.com/alee"]
+        assert len(result["data"]["skipped_false_positives"]) == 1
 
     def test_email_enum_needs_holehe(self, monkeypatch):
         monkeypatch.setattr("search.email_enum.HOLEHE_AVAILABLE", False)

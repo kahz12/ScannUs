@@ -5,6 +5,14 @@ import pytest
 from cli import hub_menu, menus, results_menu
 from core import state
 from core.findings import FindingsHub
+from search import engines as search_engines
+
+
+@pytest.fixture(autouse=True)
+def _reset_temp_blocked_engines():
+    search_engines._TEMP_BLOCKED.clear()
+    yield
+    search_engines._TEMP_BLOCKED.clear()
 
 
 class ScriptedTerminal:

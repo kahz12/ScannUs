@@ -9,7 +9,8 @@ from cli.ui import console, THEME, print_success, print_error, print_warn, print
 from core.config import DIR_REPORTS
 from search.engines import (
     API_KEY_VARS, SEARCH_ENGINES, EngineUnavailableError,
-    available_engines, mark_unavailable, unavailable_engines,
+    available_engines, is_temporarily_blocked, mark_temporarily_blocked,
+    mark_unavailable, unavailable_engines,
 )
 from search.engines.duckduckgosearch import DuckDuckGoSearch, SearchBlockedError
 from search.engines.exasearch import ExaSearch
@@ -65,13 +66,24 @@ def get_search_engine(engine: str, pages: int, start_page: int, query: str):
         raise ValueError(f"Unknown search engine '{engine}'. Use: {', '.join(SEARCH_ENGINES)}.")
 
     if engine == 'duckduckgo':
-        try:
-            results = DuckDuckGoSearch().search(query, pages=pages, start_page=start_page)
-        except SearchBlockedError:
-            engine = next((name for name in available_engines() if name in API_KEY_VARS), None)
-            if not engine:
-                raise
-            print_warn(f"DuckDuckGo blocked this search — using {engine.capitalize()} instead.")
+        fallback = next((name for name in available_engines() if name in API_KEY_VARS), None)
+        if is_temporarily_blocked('duckduckgo'):
+            if fallback:
+                _log.debug("search: duckduckgo on anti-bot cooldown — using %s", fallback)
+                engine = fallback
+            else:
+                raise SearchBlockedError(
+                    "DuckDuckGo is temporarily cooling down after an anti-bot block."
+                )
+        else:
+            try:
+                results = DuckDuckGoSearch().search(query, pages=pages, start_page=start_page)
+            except SearchBlockedError:
+                mark_temporarily_blocked('duckduckgo')
+                if not fallback:
+                    raise
+                engine = fallback
+                print_warn(f"DuckDuckGo blocked this search — using {engine.capitalize()} instead.")
 
     if engine != 'duckduckgo':
         results = _search_with_api_engine(engine, pages, start_page, query)
@@ -155,6 +167,8 @@ def _search_with_or(engine: str, pages: int, start_page: int, query: str) -> lis
     for sub_q in ran:
         try:
             hits = get_search_engine(engine, pages, start_page, sub_q) or []
+        except SearchBlockedError:
+            raise
         except Exception as e:
             failures.append(e)
             continue

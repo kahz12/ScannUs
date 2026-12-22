@@ -161,6 +161,19 @@ TOOL_CATALOG: dict[str, dict] = {
             "backend":  "str — auto | sherlock | maigret (default: auto)",
         },
     },
+    "identity_graph": {
+        "desc": "Deep username correlation and handle-change detection: inspects "
+                "profile redirects, canonical/rel=me/JSON-LD links, avatar hashes, "
+                "Wayback historical link swaps and SERP mentions to surface related "
+                "or renamed usernames with auditable confidence scores.",
+        "args": {
+            "username":    "str (required)",
+            "backend":     "str — auto | sherlock | maigret (default: auto)",
+            "engine":      "str — duckduckgo | brave | tavily | exa (default: duckduckgo)",
+            "max_pivots":  "int — max candidate aliases to expand (0..3, default: 1)",
+            "cross_cases": "bool — also check overlaps in other saved cases (default: false)",
+        },
+    },
     "email_enum": {
         # Complements hibp_account: HIBP says where an email LEAKED;
         # email_enum says where it's currently REGISTERED on live services.
@@ -375,6 +388,12 @@ def _dispatch_search(args: dict, ia_agent) -> dict:
     get_hub().ingest_results(results, source="planner")
     top = [r.get("title", "") for r in results[:5]]
     summary = f"{len(results)} hits · top: " + " | ".join(_truncate(t, 60) for t in top)
+    if engine == "duckduckgo":
+        from search.engines import API_KEY_VARS, available_engines, is_temporarily_blocked
+        if is_temporarily_blocked("duckduckgo"):
+            fb = next((n for n in available_engines() if n in API_KEY_VARS), None)
+            if fb:
+                summary = f"[via {fb}; duckduckgo blocked] {summary}"
     note = _or_note(queries, ran, len(failures))
     return {
         "status":  "ok",
@@ -487,6 +506,81 @@ def _dispatch_username_enum(args: dict, ia_agent) -> dict:
         "status":  "ok",
         "summary": f"username_enum: {len(records)} claimed account(s) for @{username}",
         "data":    {"count": len(records), "records": records},
+    }
+
+
+def _dispatch_identity_graph(args: dict, ia_agent) -> dict:
+    from analysis.identity_graph import investigate_username_identity
+    username = (args.get("username") or "").strip().lstrip("@")
+    if not username:
+        return {"status": "error", "summary": "identity_graph: missing 'username'"}
+    engine = (args.get("engine") or "duckduckgo").lower()
+    unusable = _unusable_engine(engine, "identity_graph")
+    if unusable:
+        return unusable
+    backend = (args.get("backend") or "auto").lower()
+    try:
+        max_pivots = max(0, min(3, int(args.get("max_pivots", 1))))
+    except (TypeError, ValueError):
+        max_pivots = 1
+    cross_cases = args.get("cross_cases", False)
+    if isinstance(cross_cases, str):
+        cross_cases = cross_cases.strip().lower() in ("1", "true", "yes")
+    try:
+        report = investigate_username_identity(
+            username,
+            backend=backend,
+            engine=engine,
+            max_pivots=max_pivots,
+            cross_cases=bool(cross_cases),
+            ia_agent=None,
+        )
+    except Exception as e:
+        return {"status": "error", "summary": f"identity_graph failed: {e}"}
+    if not report:
+        return {"status": "error", "summary": f"identity_graph: could not analyse @{username}"}
+    candidates = report.get("candidates") or []
+    nodes = report.get("nodes") or []
+    profiles = [n["value"] for n in nodes if n.get("kind") == "profile"]
+    avatars = [
+        {"sha256": (n.get("meta") or {}).get("sha256") or n.get("value"),
+         "dhash":  (n.get("meta") or {}).get("dhash")}
+        for n in nodes if n.get("kind") == "avatar"
+    ]
+    selectors = {
+        kind: [n["value"] for n in nodes if n.get("kind") == kind]
+        for kind in ("email", "domain", "phone", "wallet")
+    }
+    selectors = {k: v for k, v in selectors.items() if v}
+    skipped_fps = report.get("skipped_false_positives") or []
+
+    top = ", ".join(
+        f"@{c['handle']} ({int(c['score'] * 100)}% {c['relation']})"
+        for c in candidates[:5]
+    ) or "no related aliases found"
+    parts = [f"identity_graph @{username}: {len(profiles)} verified profile(s)"]
+    if profiles:
+        parts.append("(" + ", ".join(profiles[:6]) + ")")
+    if avatars:
+        parts.append(f"· {len(avatars)} avatar(s) hashed")
+    if skipped_fps:
+        fp_urls = ", ".join(f"{fp.get('url')} -> {fp.get('canonical_url')}" for fp in skipped_fps[:3])
+        parts.append(f"· {len(skipped_fps)} false-positive route(s) discarded ({fp_urls})")
+    parts.append(f"· {len(candidates)} alias candidate(s): {top}")
+    return {
+        "status":  "ok",
+        "summary": " ".join(parts),
+        "data":    {
+            "seed_handle":             report.get("seed_handle"),
+            "expanded_handles":        report.get("expanded_handles"),
+            "verified_profiles":       profiles[:20],
+            "avatars_hashed":          avatars[:10],
+            "selectors":               selectors,
+            "skipped_false_positives": skipped_fps[:10],
+            "candidates":              candidates[:15],
+            "cross_case_matches":      report.get("cross_case_matches") or [],
+            "html_path":               report.get("html_path"),
+        },
     }
 
 
@@ -917,6 +1011,7 @@ TOOL_DISPATCH: dict[str, Callable[..., dict]] = {
     "extract_pii":           _dispatch_extract_pii,
     "tech_scan":             _dispatch_tech_scan,
     "username_enum":         _dispatch_username_enum,
+    "identity_graph":        _dispatch_identity_graph,
     "email_enum":            _dispatch_email_enum,
     "phone_osint":           _dispatch_phone_osint,
     "screenshot":            _dispatch_screenshot,

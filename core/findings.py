@@ -26,11 +26,11 @@ from urllib.parse import urlparse
 
 
 # The artifact kinds the hub understands. Each maps to one or more pivots in
-# the continuation menu (see cli.menus.findings_hub_menu):
+# the continuation menu (see cli.hub_menu.findings_hub_menu):
 #   url       → analyse (download · media · PII · screenshot · wayback · tech)
 #   domain    → recon · search · HIBP-domain
 #   email     → Holehe enumerate · HIBP-account · search
-#   username  → Sherlock/Maigret enumerate · search
+#   username  → Sherlock/Maigret enumerate · identity graph · search
 #   ip        → shown for context; searchable
 #   phone     → searchable
 KINDS = ("url", "domain", "email", "username", "ip", "phone")

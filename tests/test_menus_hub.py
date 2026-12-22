@@ -37,8 +37,8 @@ class TestMenuOffersWhatTheHubHolds:
         hub_menu.findings_hub_menu()
 
         assert offered(tui, "Next step") == [
-            "analyse", "download", "search", "recon", "user-enum", "email-enum",
-            "phone-osint", "hibp", "add", "view", "clear", "back"]
+            "analyse", "download", "search", "recon", "user-enum", "identity-graph",
+            "email-enum", "phone-osint", "hibp", "add", "view", "clear", "back"]
         assert "ana@acme.test" in flat()
 
     def test_offer_opens_the_hub_only_with_findings(self, tui, menu_hub):
@@ -95,6 +95,18 @@ class TestPivots:
 
         assert enum.calls == [(("Ana Lee",), {"backend": "sherlock"})]
         assert "https://github.test/analee" in [f.value for f in full_hub.of_kind("url")]
+
+    def test_identity_graph_pivot_runs_correlation(self, tui, full_hub, monkeypatch, record):
+        investigate = record({"seed_handle": "Ana Lee", "candidates": []})
+        monkeypatch.setattr("analysis.identity_graph.investigate_username_identity", investigate)
+        tui.script("identity-graph", "Ana Lee", "sherlock", "duckduckgo", True, "back")
+
+        hub_menu.findings_hub_menu(ia_agent="agent")
+
+        args, kwargs = investigate.calls[0]
+        assert args == ("Ana Lee",)
+        assert (kwargs["backend"], kwargs["engine"], kwargs["cross_cases"],
+                kwargs["ia_agent"]) == ("sherlock", "duckduckgo", True, "agent")
 
     def test_email_pivot_feeds_registered_services(self, tui, full_hub, monkeypatch, record):
         enum = record([{"service": "svc", "domain": "svc.test", "status": "claimed"}])

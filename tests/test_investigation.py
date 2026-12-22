@@ -591,7 +591,7 @@ class TestSimilarSearches:
         assert statuses == ["ok", "skip"]
 
     def test_searches_that_differ_enough_both_run(self, tools):
-        # Steps 3 and 4 of a real run: dropping the site: filters found new accounts.
+        # Broadening a query by dropping site: filters is distinct from the scoped query.
         statuses, _ = self.statuses(
             "Mozilla official social media accounts Twitter X YouTube LinkedIn Instagram "
             "Mastodon Bluesky site:mozilla.org OR site:mozillafoundation.org",
@@ -682,6 +682,8 @@ class TestOrInSearchQueries:
     @pytest.mark.parametrize("query, expected", [
         ('site:x.test "Ann Lee" OR "A. Lee"', ['site:x.test "Ann Lee"', 'site:x.test "A. Lee"']),
         ('"Ann Lee" (site:a.test OR site:b.test)', ['"Ann Lee" site:a.test', '"Ann Lee" site:b.test']),
+        ('site:github.com "alejo.az" OR site:twitter.com "alejo.az" OR site:instagram.com "alejo.az"',
+         ['site:github.com "alejo.az"', 'site:twitter.com "alejo.az"', 'site:instagram.com "alejo.az"']),
         ("acme (ceo OR founder) (2023 OR 2024)",
          ["acme ceo 2023", "acme ceo 2024", "acme founder 2023", "acme founder 2024"]),
         ("ann | lee", ["ann", "lee"]),

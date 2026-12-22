@@ -1,4 +1,4 @@
-"""Regression tests for CLI, AI, extraction, export and media behaviour, including the hardened paths."""
+"""Integration and edge-case tests for CLI, AI orchestration, extraction, export and media pipelines."""
 
 import asyncio
 import csv

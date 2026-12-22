@@ -489,7 +489,7 @@ class TestUnavailableEngines:
         catalog = planner._format_catalog_for_prompt()
 
         engine_lines = [line.strip() for line in catalog.splitlines() if "· engine:" in line]
-        assert engine_lines == ["· engine: str — duckduckgo | tavily (default: duckduckgo)"] * 2
+        assert engine_lines == ["· engine: str — duckduckgo | tavily (default: duckduckgo)"] * 3
 
     def test_planner_says_why_an_engine_cannot_search(self, fresh_session):
         fresh_session.setenv("EXA_API_KEY", "key")

@@ -118,9 +118,10 @@ class TestSelectAgent:
 
 RUNNERS = [
     "_run_guided_search", "_run_direct_search", "_run_tech_scan", "_run_username_enum",
-    "_run_email_enum", "_run_phone_osint", "_run_domain_recon", "_run_hibp_menu",
-    "findings_hub_menu", "_offer_hub", "delete_case_prompt", "env_config", "openai_config",
-    "select_ia_agent", "load_case", "open_loaded_case", "interactive_analysis_menu",
+    "_run_identity_graph", "_run_email_enum", "_run_phone_osint", "_run_domain_recon",
+    "_run_hibp_menu", "findings_hub_menu", "_offer_hub", "delete_case_prompt",
+    "env_config", "openai_config", "select_ia_agent", "load_case",
+    "open_loaded_case", "interactive_analysis_menu",
 ]
 
 
@@ -148,7 +149,8 @@ class TestMainMenu:
         ("hub",         ["findings_hub_menu"]),
         ("reverse",     ["do_reverse_image_search", "_offer_hub"]),
         ("tech",        ["_run_tech_scan"]),
-        ("user-enum",   ["_run_username_enum"]),
+        ("user-enum",      ["_run_username_enum"]),
+        ("identity-graph", ["_run_identity_graph"]),
         ("email-enum",  ["_run_email_enum"]),
         ("phone-osint", ["_run_phone_osint"]),
         ("recon",       ["_run_domain_recon"]),
@@ -485,6 +487,28 @@ class TestSingleTargetTools:
 
         assert enum.calls == [(("alee",), {"backend": used_backend, "timeout": used_timeout})]
         assert [f.value for f in menu_hub.of_kind("url")] == ["https://github.test/alee"]
+
+    def test_identity_graph_runner_and_pivot_picker(self, tui, menu_hub, monkeypatch, record):
+        investigate = record({"seed_handle": "alee", "candidates": []})
+        monkeypatch.setattr("analysis.identity_graph.investigate_username_identity", investigate)
+        tui.script("alee", "sherlock", "brave", False, False)
+
+        menus._run_identity_graph()
+
+        args, kwargs = investigate.calls[0]
+        assert args == ("alee",)
+        assert (kwargs["backend"], kwargs["engine"], kwargs["cross_cases"],
+                kwargs["ia_agent"]) == ("sherlock", "brave", False, None)
+
+        cands = [
+            {"handle": "alee_new", "score": 0.90, "relation": "renamed_to", "reasons": ["redirect"]},
+            {"handle": "alee_alt", "score": 0.60, "relation": "alias_of", "reasons": ["avatar"]},
+        ]
+        tui.script("alee_new", "__done__")
+        assert menus._select_identity_pivots(cands) == ["alee_new"]
+
+        tui.script("__auto__")
+        assert menus._select_identity_pivots(cands) == ["alee_new", "alee_alt"]
 
     def test_email_enum_keeps_registered_services(self, tui, menu_hub, monkeypatch, record):
         enum = record([{"service": "svc", "domain": "svc.test", "status": "claimed"},

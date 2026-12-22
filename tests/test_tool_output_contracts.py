@@ -37,7 +37,7 @@ def run_sherlock(monkeypatch, claimed, available):
         def remove_nsfw_sites(self, do_not_remove=None):
             pass
 
-    def sites(**kwargs):
+    def sites(*args, **kwargs):
         return Sites(SimpleNamespace(name=name, information={})
                      for name in [*claimed, *available])
 
@@ -52,7 +52,7 @@ def run_sherlock(monkeypatch, claimed, available):
         return results
 
     monkeypatch.setattr(sherlock.requests, "get", offline)        # release check
-    monkeypatch.setattr(sherlock, "SitesInformation", sites)      # remote site list
+    monkeypatch.setattr(sherlock, "SitesInformation", sites)      # bundled/remote site list
     monkeypatch.setattr(sherlock, "sherlock", query)              # per-site requests
     monkeypatch.setattr(sherlock, "init", lambda **kwargs: None)  # colorama wraps stdout
     monkeypatch.setattr(sherlock.signal, "signal", lambda *args: None)

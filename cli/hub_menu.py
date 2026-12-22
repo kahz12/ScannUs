@@ -132,6 +132,27 @@ def _hub_username_pivot(hub) -> None:
         print_info(f"{added} profile URL(s) added to the hub.")
 
 
+def _hub_identity_graph_pivot(hub, ia_agent=None) -> None:
+    """Pivot: deep username alias & handle-change correlation graph."""
+    from analysis.identity_graph import investigate_username_identity
+    from cli import menus as _menus
+    handle = _pick_value(_kind_options(hub, "username"),
+                         "Pick a username for deep identity correlation")
+    if not handle:
+        return
+    backend = select_menu("Enumeration backend", _ENUM_BACKEND_CHOICES, default="auto") or "auto"
+    engine = _menus._select_engine()
+    cross_cases = confirm("Also check matches against other saved cases?", default=False)
+    investigate_username_identity(
+        handle,
+        backend=backend,
+        engine=engine,
+        select_pivots=_menus._select_identity_pivots,
+        ia_agent=ia_agent,
+        cross_cases=cross_cases,
+    )
+
+
 def _hub_email_pivot(hub) -> None:
     """Pivot: enumerate a discovered email via Holehe."""
     from search.email_enum import email_enum
@@ -293,7 +314,8 @@ def findings_hub_menu(ia_agent=None) -> None:
         if has_domains:
             actions.append(("Recon a domain",       "recon",       "WHOIS · DNS · TLS · subdomains"))
         if "username" in kinds:
-            actions.append(("Enumerate a username", "user-enum",   "Sherlock / Maigret"))
+            actions.append(("Enumerate a username",     "user-enum",      "Sherlock / Maigret"))
+            actions.append(("Identity graph (aliases)", "identity-graph", "Detect renames & linked handles"))
         if "email" in kinds:
             actions.append(("Enumerate an email",   "email-enum",  "Holehe · ~120 services"))
         if "phone" in kinds:
@@ -328,6 +350,8 @@ def _run_hub_choice(choice: str, hub, ia_agent) -> None:
         _hub_recon_pivot(hub)
     elif choice == "user-enum":
         _hub_username_pivot(hub)
+    elif choice == "identity-graph":
+        _hub_identity_graph_pivot(hub, ia_agent)
     elif choice == "email-enum":
         _hub_email_pivot(hub)
     elif choice == "phone-osint":

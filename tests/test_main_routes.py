@@ -123,6 +123,46 @@ class TestOtherRoutes:
 
         assert run("-p", "Who runs acme.test?", "--save-case", "acme") == 1
 
+    @pytest.mark.parametrize("report, code", [
+        ({"seed_handle": "alee", "candidates": []}, 0),
+        (None, 1),
+    ])
+    def test_identity_graph_route(self, run, monkeypatch, report, code):
+        seen = []
+        monkeypatch.setattr(
+            "analysis.identity_graph.investigate_username_identity",
+            lambda handle, **kw: seen.append((handle, kw)) or report,
+        )
+
+        assert run("--identity-graph", "alee", "--max-pivots", "3", "--cross-cases") == code
+        assert seen[0][0] == "alee"
+        assert seen[0][1]["max_pivots"] == 3
+        assert seen[0][1]["cross_cases"] is True
+        assert seen[0][1]["ia_agent"] is None
+
+    def test_identity_graph_ai_flag_passes_agent(self, run, monkeypatch):
+        fake_agent = object()
+        seen = []
+        monkeypatch.setattr(main, "_auto_select_ia_agent", lambda: fake_agent)
+        monkeypatch.setattr(
+            "analysis.identity_graph.investigate_username_identity",
+            lambda handle, **kw: seen.append(kw) or {"seed_handle": handle, "candidates": []},
+        )
+
+        assert run("--identity-graph", "alee", "--ai") == 0
+        assert seen[0]["ia_agent"] is fake_agent
+
+    def test_auto_select_ia_agent_picks_first_key_or_warns(self, monkeypatch, flat):
+        for var in ("GOOGLE_API_KEY_FOR_GEMINI", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+            monkeypatch.delenv(var, raising=False)
+        assert main._auto_select_ia_agent() is None
+        assert "No AI provider API key found" in flat()
+
+        monkeypatch.setenv("GOOGLE_API_KEY_FOR_GEMINI", "k")
+        monkeypatch.setattr("core.ai_agent.GeminiGenerator", lambda: SimpleNamespace(name="gem"))
+        agent = main._auto_select_ia_agent()
+        assert agent is not None and agent.generator.name == "gem"
+
 
 class TestAiRoutes:
     @pytest.fixture

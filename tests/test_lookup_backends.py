@@ -116,6 +116,35 @@ class TestFailedRuns:
 
         assert runner("alee", 20) == []
 
+    def test_sherlock_passes_local_flag(self, monkeypatch):
+        seen_cmds = []
+
+        def run(cmd, **kwargs):
+            seen_cmds.append(cmd)
+            return SimpleNamespace(returncode=0, stderr="")
+
+        monkeypatch.setattr(ue, "_SHERLOCK_BIN", "sherlock")
+        monkeypatch.setattr(ue.subprocess, "run", run)
+
+        assert ue._run_sherlock.__wrapped__("alee", 15) == []
+        assert "--local" in seen_cmds[0]
+
+    @pytest.mark.parametrize("runner, binary, label", [
+        (ue._run_sherlock.__wrapped__, "_SHERLOCK_BIN", "Sherlock failed"),
+        (ue._run_maigret.__wrapped__, "_MAIGRET_BIN", "Maigret failed"),
+    ])
+    def test_nonzero_exit_without_report_warns(self, monkeypatch, flat, runner, binary, label):
+        def run(cmd, **kwargs):
+            return SimpleNamespace(returncode=1, stderr="trace\nValueError: boom\n")
+
+        monkeypatch.setattr(ue, binary, "tool")
+        monkeypatch.setattr(ue.subprocess, "run", run)
+
+        assert runner("alee", 20) == []
+        out = flat()
+        assert label in out
+        assert "ValueError: boom" in out
+
     def test_maigret_backend_is_used_for_lookups(self, monkeypatch):
         monkeypatch.setattr(ue, "_run_maigret", lambda handle, timeout: [{"site": handle}])
 

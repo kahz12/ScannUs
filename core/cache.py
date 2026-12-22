@@ -68,6 +68,8 @@ DEFAULT_TTL: dict[str, int] = {
                                           #       hits ~120 endpoints, so caching is worth it.
     "username_enum":    12 * 60 * 60,     # 12h — Sherlock/Maigret handle checks (400-3000 sites)
     "username_control": 7  * 24 * 60 * 60, # 7d — false-positive control sites per handle shape
+    "profile_meta":     12 * 60 * 60,     # 12h — universal HTML profile metadata
+    "avatar_hash":      7  * 24 * 60 * 60, # 7d — SHA-256 + perceptual dHash of profile avatars
     "default":          6  * 60 * 60,
 }
 

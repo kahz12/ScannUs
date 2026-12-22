@@ -72,10 +72,12 @@ class DBManager:
                         FOREIGN KEY (case_id) REFERENCES cases (id) ON DELETE CASCADE
                     );
                 """)
-                # Databases created before this column existed gain it here.
+                # Databases created before these columns existed gain them here.
                 columns = {row[1] for row in conn.execute("PRAGMA table_info(cases)")}
                 if "investigation" not in columns:
                     conn.execute("ALTER TABLE cases ADD COLUMN investigation TEXT")
+                if "identity_graph" not in columns:
+                    conn.execute("ALTER TABLE cases ADD COLUMN identity_graph TEXT")
             os.chmod(self.db_path, 0o600)
         except Exception as e:
             console.print(f"  [{THEME['ERROR']}]✘[/]  DB init error: {e}")
@@ -110,6 +112,7 @@ class DBManager:
         """
         query_data = json.dumps(current_case.get("search_params", {}), ensure_ascii=False)
         investigation = self._dump_investigation(current_case)
+        identity_graph = self._dump_identity_graph(current_case)
         results = current_case.get("results", [])
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -117,9 +120,9 @@ class DBManager:
             with self._connect() as conn:
                 try:
                     cursor = conn.execute(
-                        "INSERT INTO cases (name, query_data, investigation, created_at, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?)",
-                        (name, query_data, investigation, now, now),
+                        "INSERT INTO cases (name, query_data, investigation, identity_graph, "
+                        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        (name, query_data, investigation, identity_graph, now, now),
                     )
                     case_id = cursor.lastrowid
                 except sqlite3.IntegrityError:
@@ -143,6 +146,7 @@ class DBManager:
         """
         query_data = json.dumps(current_case.get("search_params", {}), ensure_ascii=False)
         investigation = self._dump_investigation(current_case)
+        identity_graph = self._dump_identity_graph(current_case)
         results = current_case.get("results", [])
 
         try:
@@ -158,9 +162,9 @@ class DBManager:
                 now = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
                 conn.execute(
-                    "UPDATE cases SET query_data = ?, investigation = ?, updated_at = ? "
-                    "WHERE id = ?",
-                    (query_data, investigation, now, case_id),
+                    "UPDATE cases SET query_data = ?, investigation = ?, identity_graph = ?, "
+                    "updated_at = ? WHERE id = ?",
+                    (query_data, investigation, identity_graph, now, case_id),
                 )
                 conn.execute("DELETE FROM results WHERE case_id = ?", (case_id,))
                 conn.execute("DELETE FROM evidence WHERE case_id = ?", (case_id,))
@@ -235,7 +239,8 @@ class DBManager:
                 conn.row_factory = sqlite3.Row
 
                 case_row = conn.execute(
-                    "SELECT name, query_data, investigation FROM cases WHERE id = ?", (case_id,)
+                    "SELECT name, query_data, investigation, identity_graph FROM cases WHERE id = ?",
+                    (case_id,),
                 ).fetchone()
 
                 if not case_row:
@@ -265,17 +270,92 @@ class DBManager:
             ]
 
             investigation = case_row["investigation"]
+            identity_graph = case_row["identity_graph"]
             return {
-                "name":          case_row["name"],
-                "search_params": search_params,
-                "results":       results,
-                "evidence":      [dict(row) for row in evidence_rows],
-                "investigation": json.loads(investigation) if investigation else None,
+                "name":           case_row["name"],
+                "search_params":  search_params,
+                "results":        results,
+                "evidence":       [dict(row) for row in evidence_rows],
+                "investigation":  json.loads(investigation) if investigation else None,
+                "identity_graph": json.loads(identity_graph) if identity_graph else None,
             }
 
         except Exception as e:
             console.print(f"  [{THEME['ERROR']}]✘[/]  Error loading case: {e}")
             return None
+
+    def find_cross_case_matches(
+        self,
+        selectors: dict[str, list[str]],
+        *,
+        exclude_case: str | None = None,
+    ) -> list[dict]:
+        """
+        On-demand lookup across previously saved cases for overlapping handles,
+        emails, domains, phones, wallets or avatar SHA-256 hashes.
+        """
+        targets: dict[str, set[str]] = {
+            "username": {v.lower() for v in selectors.get("usernames") or [] if v},
+            "email":    {v.lower() for v in selectors.get("emails") or [] if v},
+            "domain":   {v.lower() for v in selectors.get("domains") or [] if v},
+            "phone":    {v.lower() for v in selectors.get("phones") or [] if v},
+            "wallet":   {v.lower() for v in selectors.get("wallets") or [] if v},
+            "avatar":   {v.lower() for v in selectors.get("avatars") or [] if v},
+        }
+        if not any(targets.values()):
+            return []
+
+        cat_to_kind = {
+            "username": "username", "usernames": "username",
+            "email": "email", "emails": "email",
+            "domain": "domain",
+            "phone": "phone", "phones": "phone",
+            "btc_addresses": "wallet", "eth_addresses": "wallet", "wallet": "wallet",
+        }
+        matches: list[dict] = []
+        seen: set[tuple[str, str, str]] = set()
+
+        def record(case_name: str, kind: str, value: str) -> None:
+            key = (case_name, kind, value.lower())
+            if key not in seen:
+                seen.add(key)
+                matches.append({"case_name": case_name, "kind": kind, "value": value})
+
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT c.name, e.category, e.value "
+                    "FROM evidence e JOIN cases c ON c.id = e.case_id"
+                ).fetchall()
+                for case_name, category, value in rows:
+                    if exclude_case and case_name == exclude_case:
+                        continue
+                    kind = cat_to_kind.get((category or "").lower())
+                    if kind and (value or "").lower() in targets.get(kind, set()):
+                        record(case_name, kind, value)
+
+                graph_rows = conn.execute(
+                    "SELECT name, identity_graph FROM cases WHERE identity_graph IS NOT NULL"
+                ).fetchall()
+                for case_name, raw_graph in graph_rows:
+                    if exclude_case and case_name == exclude_case:
+                        continue
+                    try:
+                        data = json.loads(raw_graph)
+                    except ValueError:
+                        continue
+                    for node in data.get("nodes") or []:
+                        kind = (node.get("kind") or "").lower()
+                        val = (
+                            (node.get("meta") or {}).get("sha256")
+                            if kind == "avatar"
+                            else node.get("value")
+                        ) or ""
+                        if kind in targets and val.lower() in targets[kind]:
+                            record(case_name, kind, val)
+        except Exception as e:
+            console.print(f"  [{THEME['ERROR']}]✘[/]  Error checking cross-case matches: {e}")
+        return matches
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -285,6 +365,11 @@ class DBManager:
     def _dump_investigation(current_case: dict) -> str | None:
         investigation = current_case.get("investigation")
         return json.dumps(investigation, ensure_ascii=False) if investigation else None
+
+    @staticmethod
+    def _dump_identity_graph(current_case: dict) -> str | None:
+        graph = current_case.get("identity_graph")
+        return json.dumps(graph, ensure_ascii=False) if graph else None
 
     def _insert_evidence(self, conn: sqlite3.Connection,
                          case_id: int, evidence: list) -> None:
