@@ -59,7 +59,7 @@ presidio-analyzer==2.2.366       # Microsoft Presidio entity detection
 
 # --- Username enumeration ---
 sherlock-project==0.16.0         # 400+ social sites — pure-Python, works everywhere
-maigret==0.6.6                   # 3000+ sites — not available on Termux, where its
+maigret==0.6.6; sys_platform != "android"  # 3000+ sites — skipped on Android/Termux, where its
                                  # dependencies have no aarch64-android wheels and a
                                  # source build needs the full Rust toolchain.
 

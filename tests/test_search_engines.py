@@ -266,3 +266,41 @@ class TestDorkPrompts:
         assert "inurl:" not in prompt
         assert "Google Dork" not in prompt
         assert "Google-Dork" not in prompt
+
+
+class TestOrExpansionInDirectSearch:
+    def test_or_query_splits_deduplicates_and_caps(self, monkeypatch):
+        seen = []
+
+        def fake_engine(engine, pages, start, query):
+            seen.append(query)
+            return [
+                {"title": query, "description": "d", "link": "https://shared.test/1"},
+                {"title": query, "description": "d", "link": f"https://site.test/{len(seen)}"},
+            ]
+
+        monkeypatch.setattr(actions, "get_search_engine", fake_engine)
+
+        rows = actions._search_with_or("tavily", 1, 1, "a OR b OR c OR d")
+
+        assert seen == ["a", "b", "c"]
+        assert [r["link"] for r in rows] == [
+            "https://shared.test/1", "https://site.test/1",
+            "https://site.test/2", "https://site.test/3",
+        ]
+
+    def test_or_partial_and_total_failures(self, monkeypatch):
+        def half_fail(engine, pages, start, query):
+            if query == "a":
+                raise RuntimeError("rate limited")
+            return [{"title": "ok", "description": "d", "link": "https://ok.test/1"}]
+
+        monkeypatch.setattr(actions, "get_search_engine", half_fail)
+        assert len(actions._search_with_or("tavily", 1, 1, "a OR b")) == 1
+
+        def all_fail(engine, pages, start, query):
+            raise RuntimeError("down")
+
+        monkeypatch.setattr(actions, "get_search_engine", all_fail)
+        with pytest.raises(RuntimeError, match="down"):
+            actions._search_with_or("tavily", 1, 1, "a OR b")

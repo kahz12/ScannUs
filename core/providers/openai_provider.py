@@ -5,9 +5,11 @@ core/providers/openai_provider.py — OpenAI Chat Completions wrapper.
 import os
 from typing import Iterator
 
-from cli.ui import console, THEME
+from core.logging_setup import get_logger
 from core.providers.backoff import _retry_with_backoff
 from core.providers.errors import ProviderError
+
+_log = get_logger(__name__)
 
 
 class OpenAIGenerator:
@@ -58,9 +60,9 @@ class OpenAIGenerator:
         Yields:
             str: Individual text chunks as they arrive.
         """
-        console.print(
-            f"  [{THEME['DIM']}]⟳ Generating with OpenAI ({self.model_name})…[/]"
-        )
+        _log.debug("Generating with OpenAI (%s)", self.model_name)
+        if render:
+            print(f"  ⟳ Generating with OpenAI ({self.model_name})…", flush=True)
 
         try:
             stream = _retry_with_backoff(
@@ -70,7 +72,7 @@ class OpenAIGenerator:
             raise ProviderError(f"OpenAI: {e}") from e
 
         if render:
-            console.print()
+            print()
         try:
             for chunk in stream:
                 if not getattr(chunk, "choices", None):

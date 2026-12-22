@@ -103,7 +103,7 @@ class DuckDuckGoSearch:
                 except requests.exceptions.RequestException as e:
                     raise RuntimeError(
                         f"Network error searching DuckDuckGo (page {page + 1}): {e}"
-                    )
+                    ) from e
 
                 page_results = self._parse_results(response.text)
                 if not page_results:

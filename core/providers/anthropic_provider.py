@@ -5,9 +5,11 @@ core/providers/anthropic_provider.py — Anthropic Claude wrapper.
 import os
 from typing import Iterator
 
-from cli.ui import console, THEME
+from core.logging_setup import get_logger
 from core.providers.backoff import _retry_with_backoff
 from core.providers.errors import ProviderError
+
+_log = get_logger(__name__)
 
 
 class AnthropicGenerator:
@@ -50,9 +52,9 @@ class AnthropicGenerator:
     def stream(self, prompt: str, render: bool = False,
                system: str | None = None) -> Iterator[str]:
         """Yields text chunks from Claude's streaming API with retry/backoff."""
-        console.print(
-            f"  [{THEME['DIM']}]⟳ Generating with Claude ({self.model_name})…[/]"
-        )
+        _log.debug("Generating with Claude (%s)", self.model_name)
+        if render:
+            print(f"  ⟳ Generating with Claude ({self.model_name})…", flush=True)
 
         def _open():
             kwargs: dict = {
@@ -70,7 +72,7 @@ class AnthropicGenerator:
             raise ProviderError(f"Claude: {e}") from e
 
         if render:
-            console.print()
+            print()
         try:
             with ctx as stream:
                 for text in stream.text_stream:

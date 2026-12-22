@@ -123,8 +123,14 @@ class TestFailedRuns:
 
 
 class TestReporting:
-    def test_no_accounts(self, installed, monkeypatch, flat):
+    def test_no_accounts(self, installed, monkeypatch, flat, tmp_path):
+        from core.cache import SQLiteCache
+        from core.throttle import reset_buckets
+
         installed("sherlock")
+        cache = SQLiteCache(str(tmp_path / "cache.db"))
+        monkeypatch.setattr(ue, "get_cache", lambda: cache)
+        reset_buckets()
         monkeypatch.setattr(ue, "_run_sherlock", lambda handle, timeout=20: [])
 
         assert ue.username_enum("alee") == []

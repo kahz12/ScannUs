@@ -123,22 +123,30 @@ def redact_sensitive(text: str) -> str:
     and leaked secrets in *text* with ``[withheld: <category>]`` before sending
     text to an AI provider.
     """
-    if not text:
+    # Shortest match across every withheld pattern is 9 chars (e.g. ES DNI or "CC 123456").
+    if not text or len(text) < 9:
         return text
-    text = _PEM_BLOCK_RE.sub("[withheld: private_keys]", text)
-    for category, values in _extract_secrets(text).items():
-        for value in sorted(values, key=len, reverse=True):
-            text = text.replace(value, f"[withheld: {category}]")
-    for category, extract in (("btc_addresses", _extract_btc), ("eth_addresses", _extract_eth)):
-        for value in sorted(extract(text), key=len, reverse=True):
-            text = text.replace(value, f"[withheld: {category}]")
-    for mac in sorted(_extract_mac(text), key=len, reverse=True):
-        mac_re = re.compile(r"\b" + re.escape(mac).replace(":", "[:-]") + r"\b", re.IGNORECASE)
-        text = mac_re.sub("[withheld: mac_addresses]", text)
-    for category, extract in _WITHHELD_EXTRACTORS.items():
-        for value in sorted(extract(text), key=len, reverse=True):
-            target = value.split()[-1] if category == "col_id" else value
-            text = _written_forms(target).sub(f"[withheld: {category}]", text)
+    if "PRIVATE KEY" in text:
+        text = _PEM_BLOCK_RE.sub("[withheld: private_keys]", text)
+    if len(text) >= 15:
+        for category, values in _extract_secrets(text).items():
+            for value in sorted(values, key=len, reverse=True):
+                text = text.replace(value, f"[withheld: {category}]")
+    if "1" in text or "3" in text:
+        for value in sorted(_extract_btc(text), key=len, reverse=True):
+            text = text.replace(value, "[withheld: btc_addresses]")
+    if len(text) >= 42 and "0x" in text:
+        for value in sorted(_extract_eth(text), key=len, reverse=True):
+            text = text.replace(value, "[withheld: eth_addresses]")
+    if len(text) >= 17 and (":" in text or "-" in text):
+        for mac in sorted(_extract_mac(text), key=len, reverse=True):
+            mac_re = re.compile(r"\b" + re.escape(mac).replace(":", "[:-]") + r"\b", re.IGNORECASE)
+            text = mac_re.sub("[withheld: mac_addresses]", text)
+    if any(ch.isdigit() for ch in text):
+        for category, extract in _WITHHELD_EXTRACTORS.items():
+            for value in sorted(extract(text), key=len, reverse=True):
+                target = value.split()[-1] if category == "col_id" else value
+                text = _written_forms(target).sub(f"[withheld: {category}]", text)
     return text
 
 

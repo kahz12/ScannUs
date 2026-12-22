@@ -99,7 +99,7 @@ def post_search(engine: str, url: str, headers: dict, payload: dict,
     try:
         response = requests.post(url, headers=headers, json=payload, timeout=_TIMEOUT)
     except requests.exceptions.RequestException as e:
-        raise RuntimeError(f"{engine} Search API Error: {e}")
+        raise RuntimeError(f"{engine} Search API Error: {e}") from e
 
     if response.status_code in rejections:
         # A rejected key (401) or an empty balance (402) lasts for the session.
@@ -111,4 +111,4 @@ def post_search(engine: str, url: str, headers: dict, payload: dict,
         response.raise_for_status()
         return response.json().get("results") or []
     except (requests.exceptions.RequestException, ValueError, AttributeError) as e:
-        raise RuntimeError(f"{engine} Search API Error: {e}")
+        raise RuntimeError(f"{engine} Search API Error: {e}") from e

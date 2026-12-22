@@ -231,6 +231,15 @@ class TestNewFiles:
         assert [mode_of(extra) for extra in (f"{path}-wal", f"{path}-shm")
                 if os.path.exists(extra)] in ([], [0o600], [0o600, 0o600])
 
+    def test_existing_open_cache_db_is_tightened_to_0600(self, tmp_path, restore_umask):
+        path = tmp_path / "cache.db"
+        path.write_bytes(b"")
+        path.chmod(0o644)
+
+        SQLiteCache(str(path))
+
+        assert mode_of(path) == 0o600
+
     def test_new_folder_inside_outputs(self):
         path = os.path.join(config.DIR_DOWNLOADS, "batch")
         os.makedirs(path)

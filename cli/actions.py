@@ -13,6 +13,7 @@ from search.engines import (
 )
 from search.engines.duckduckgosearch import DuckDuckGoSearch, SearchBlockedError
 from search.engines.exasearch import ExaSearch
+from search.engines.query_ops import MAX_OR_SEARCHES, or_alternatives
 from search.engines.tavilysearch import TavilySearch
 from search.engines.bravesearch import BraveSearch
 from core import state
@@ -132,7 +133,43 @@ def _fetch_search_texts(results: list[dict]):
     with ThreadPoolExecutor(max_workers=4) as executor:
         for start in range(0, len(urls), 4):
             batch = urls[start:start + 4]
-            yield from zip(batch, executor.map(fetch, batch))
+            yield from zip(batch, executor.map(fetch, batch), strict=True)
+
+
+def _search_with_or(engine: str, pages: int, start_page: int, query: str) -> list[dict]:
+    """
+    Runs *query*, splitting ``OR`` alternatives into separate searches (up to
+    :data:`MAX_OR_SEARCHES`) and deduplicating hits by link.
+    """
+    queries = or_alternatives(query)
+    if len(queries) == 1:
+        return get_search_engine(engine, pages, start_page, query)
+
+    ran = queries[:MAX_OR_SEARCHES]
+    print_info(f"Expanding OR query into {len(ran)} separate searches"
+               + (f" ({len(queries) - len(ran)} more omitted)" if len(queries) > len(ran) else "")
+               + "…")
+    results: list[dict] = []
+    seen_links: set[str] = set()
+    failures: list[Exception] = []
+    for sub_q in ran:
+        try:
+            hits = get_search_engine(engine, pages, start_page, sub_q) or []
+        except Exception as e:
+            failures.append(e)
+            continue
+        for hit in hits:
+            link = hit.get("link")
+            if link and link in seen_links:
+                continue
+            if link:
+                seen_links.add(link)
+            results.append(hit)
+    if len(failures) == len(ran):
+        raise failures[0]
+    if failures:
+        print_warn(f"{len(failures)} of {len(ran)} OR branches failed — returning partial results.")
+    return results
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +189,7 @@ def do_deep_search(query: str, engine: str, pages: int, start_page: int,
     _print_search_header(engine, query, mode="Deep / PII Extraction")
 
     try:
-        resultados = get_search_engine(engine, pages, start_page, query)
+        resultados = _search_with_or(engine, pages, start_page, query)
     except Exception as e:
         print_error(str(e))
         return
@@ -223,7 +260,7 @@ def do_search(query: str, engine: str, pages: int, start_page: int,
     _print_search_header(engine, query)
 
     try:
-        resultados = get_search_engine(engine, pages, start_page, query)
+        resultados = _search_with_or(engine, pages, start_page, query)
     except Exception as e:
         print_error(str(e))
         return

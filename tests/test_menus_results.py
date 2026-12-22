@@ -233,6 +233,16 @@ class TestResultsBrowser:
         assert state.CURRENT_CASE["search_params"] == {"type": "manual", "value": "N/A"}
         assert len(menu_hub.of_kind("url")) == 3
 
+    def test_preserves_previously_accumulated_case_results(self, tui, menu_hub, browser):
+        state.add_results([{"title": "Earlier", "description": "d", "link": "https://old.test/0"}])
+        tui.script("exit")
+
+        results_menu.interactive_analysis_menu(rows(2))
+
+        assert [r["link"] for r in state.CURRENT_CASE["results"]] == [
+            "https://old.test/0", "https://acme.test/1", "https://acme.test/2"]
+        assert [r["id"] for r in state.CURRENT_CASE["results"]] == [1, 2, 3]
+
     def test_paging(self, tui, menu_hub, browser, flat):
         tui.script("p", "n", "n", "n", "j 2", "j 9", "j x", "all", "page", "exit")
 

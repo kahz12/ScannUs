@@ -83,3 +83,24 @@ def test_exhausted_network_retries_raise_the_last_failure(server):
         md._fetch_with_retry(URL, {}, max_retries=1)
 
     assert server.calls == 2
+
+
+def test_retry_after_header_is_honoured(monkeypatch):
+    waits = []
+    calls = 0
+
+    def fake_get(url, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            def fail():
+                raise requests.HTTPError("HTTP 429")
+            return SimpleNamespace(status_code=429, headers={"Retry-After": "7"},
+                                   raise_for_status=fail)
+        return SimpleNamespace(status_code=200, headers={}, raise_for_status=lambda: None)
+
+    monkeypatch.setattr(md.requests, "get", fake_get)
+    monkeypatch.setattr(md.time, "sleep", waits.append)
+
+    assert md._fetch_with_retry(URL, {}).status_code == 200
+    assert waits == [7.0]

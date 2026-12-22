@@ -13,7 +13,14 @@ from bs4 import BeautifulSoup
 from urllib.parse import urlparse
 from cli.ui import console, THEME, print_info, print_warn, print_error, print_success, make_table
 from core.config import DIR_SCREENSHOTS
+from core.net_safety import (
+    MAX_ARCHIVE_BYTES,
+    UnsafeURLError,
+    read_bounded_bytes,
+    validate_target_url,
+)
 from core.throttle import throttled
+from utils.browser import headless_firefox, scroll_to_bottom
 
 
 # ---------------------------------------------------------------------------
@@ -28,6 +35,11 @@ def _slug(url: str) -> str:
 
 def _screenshot_playwright(url: str, output_path: str, timeout_ms: int = 30_000) -> bool:
     """Playwright full-page screenshot. Returns True on success."""
+    try:
+        url = validate_target_url(url)
+    except UnsafeURLError as e:
+        print_error(f"Screenshot blocked: {e}")
+        return False
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -53,58 +65,45 @@ def _screenshot_selenium(url: str, output_path: str) -> bool:
     Resizes the window to match the document height before capture.
     """
     try:
-        from selenium import webdriver
-        from selenium.webdriver.firefox.options import Options
-        from selenium.webdriver.firefox.service import Service
+        url = validate_target_url(url)
+    except UnsafeURLError as e:
+        print_error(f"Screenshot blocked: {e}")
+        return False
+
+    try:
+        with headless_firefox(timeout=30, extra_args=("--width=1920", "--height=3000")) as driver:
+            driver.get(url)
+
+            # Resize to the full document height so a single screenshot captures everything
+            total_height = driver.execute_script(
+                "return Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);"
+            ) or 3000
+            total_width = driver.execute_script(
+                "return Math.max(document.body.scrollWidth, document.documentElement.scrollWidth);"
+            ) or 1920
+            # Cap to avoid runaway allocations on infinite-scroll pages
+            total_height = min(int(total_height), 20_000)
+            total_width = min(int(total_width), 3840)
+            driver.set_window_size(total_width, total_height)
+            time.sleep(1)  # let layout stabilise
+
+            # Firefox's get_full_page_screenshot_as_file is available on recent geckodriver
+            saved = False
+            if hasattr(driver, "get_full_page_screenshot_as_file"):
+                try:
+                    driver.get_full_page_screenshot_as_file(output_path)
+                    saved = True
+                except Exception:
+                    saved = False
+            if not saved:
+                driver.save_screenshot(output_path)
+            return True
     except ImportError:
         print_error("Selenium is not installed.")
         return False
-
-    options = Options()
-    options.add_argument("--headless")
-    options.add_argument("--width=1920")
-    options.add_argument("--height=3000")
-
-    geckodriver_path = "/data/data/com.termux/files/usr/bin/geckodriver"
-    service = Service(executable_path=geckodriver_path) if os.path.exists(geckodriver_path) else None
-
-    driver = None
-    try:
-        driver = webdriver.Firefox(options=options, service=service) if service \
-            else webdriver.Firefox(options=options)
-        driver.set_page_load_timeout(30)
-        driver.get(url)
-
-        # Resize to the full document height so a single screenshot captures everything
-        total_height = driver.execute_script(
-            "return Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);"
-        ) or 3000
-        total_width = driver.execute_script(
-            "return Math.max(document.body.scrollWidth, document.documentElement.scrollWidth);"
-        ) or 1920
-        # Cap to avoid runaway allocations on infinite-scroll pages
-        total_height = min(int(total_height), 20_000)
-        total_width = min(int(total_width), 3840)
-        driver.set_window_size(total_width, total_height)
-        time.sleep(1)  # let layout stabilise
-
-        # Firefox's get_full_page_screenshot_as_file is available on recent geckodriver
-        saved = False
-        if hasattr(driver, "get_full_page_screenshot_as_file"):
-            try:
-                driver.get_full_page_screenshot_as_file(output_path)
-                saved = True
-            except Exception:
-                saved = False
-        if not saved:
-            driver.save_screenshot(output_path)
-        return True
     except Exception as e:
         print_error(f"Selenium screenshot failed: {e}")
         return False
-    finally:
-        if driver:
-            driver.quit()
 
 
 def take_screenshot(url: str, output_dir: str = DIR_SCREENSHOTS,
@@ -120,6 +119,11 @@ def take_screenshot(url: str, output_dir: str = DIR_SCREENSHOTS,
     Returns:
         Absolute path to the PNG, or None on failure.
     """
+    try:
+        url = validate_target_url(url)
+    except UnsafeURLError as e:
+        print_error(f"Screenshot blocked: {e}")
+        return None
     os.makedirs(output_dir, exist_ok=True)
     output_path = os.path.join(output_dir, f"{_slug(url)}_screenshot.png")
 
@@ -148,37 +152,18 @@ def get_dynamic_text_from_url(url: str) -> str | None:
     Essential for SPAs and lazy-loaded content.
     """
     try:
-        from selenium import webdriver
-        from selenium.webdriver.firefox.options import Options
-        from selenium.webdriver.firefox.service import Service
-    except ImportError:
-        print_error("Selenium is not installed — cannot deep-scrape.")
+        url = validate_target_url(url)
+    except UnsafeURLError as e:
+        print_error(f"Deep scraping blocked: {e}")
         return None
 
-    options = Options()
-    options.add_argument("--headless")
-
-    geckodriver_path = "/data/data/com.termux/files/usr/bin/geckodriver"
-    service = Service(executable_path=geckodriver_path) if os.path.exists(geckodriver_path) else None
-
-    driver = None
     try:
         print_info(f"Deep scraping: {url}")
-        driver = webdriver.Firefox(options=options, service=service) if service \
-            else webdriver.Firefox(options=options)
-        driver.set_page_load_timeout(45)
-        driver.get(url)
+        with headless_firefox(timeout=45) as driver:
+            driver.get(url)
+            scroll_to_bottom(driver, max_scrolls=3, pause=2, sleep_fn=time.sleep)
+            html = driver.page_source
 
-        last_height = driver.execute_script("return document.body.scrollHeight")
-        for _ in range(3):
-            driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
-            time.sleep(2)
-            new_height = driver.execute_script("return document.body.scrollHeight")
-            if new_height == last_height:
-                break
-            last_height = new_height
-
-        html = driver.page_source
         soup = BeautifulSoup(html, "html.parser")
         for tag in soup(["script", "style", "noscript"]):
             tag.decompose()
@@ -187,12 +172,12 @@ def get_dynamic_text_from_url(url: str) -> str | None:
         lines = (line.strip() for line in text.splitlines())
         return "\n".join(line for line in lines if line)
 
+    except ImportError:
+        print_error("Selenium is not installed — cannot deep-scrape.")
+        return None
     except Exception as e:
         print_error(f"Deep scraping failed: {e}")
         return None
-    finally:
-        if driver:
-            driver.quit()
 
 
 # ---------------------------------------------------------------------------
@@ -372,26 +357,38 @@ def _wayback_fetch_uncached(url: str, ts: str) -> dict | None:
     Archive.org fetches consume a token — cache hits skip it.
     """
     archive_url = _wayback_raw_url(ts, url)
+    r = None
     try:
-        r = requests.get(archive_url, timeout=30,
+        r = requests.get(archive_url, timeout=30, stream=True,
                          headers={"User-Agent": "ScannUs/1.0 (OSINT)"})
         r.raise_for_status()
+        raw_bytes = read_bounded_bytes(r, MAX_ARCHIVE_BYTES)
+        if raw_bytes is None:
+            print_warn(f"Wayback snapshot exceeds {MAX_ARCHIVE_BYTES // (1024 * 1024)} MB — skipped.")
+            return None
     except Exception as e:
         print_error(f"Wayback fetch failed: {e}")
         return None
+    finally:
+        if r is not None and hasattr(r, "close"):
+            r.close()
 
     mime = r.headers.get("Content-Type", "").split(";")[0].strip().lower()
     text = ""
     if mime.startswith("text/html") or mime.endswith("+xml") or mime == "text/xml":
         try:
-            soup = BeautifulSoup(r.content, "html.parser")
+            soup = BeautifulSoup(raw_bytes, "html.parser")
             for tag in soup(("script", "style", "noscript")):
                 tag.decompose()
             text = soup.get_text(separator="\n", strip=True)
         except Exception:
             text = ""
     elif mime.startswith("text/"):
-        text = r.text
+        encoding = getattr(r, "encoding", None) or "utf-8"
+        try:
+            text = raw_bytes.decode(encoding, errors="replace")
+        except LookupError:
+            text = raw_bytes.decode("utf-8", errors="replace")
 
     # Only the JSON-safe view is cached — raw bytes are dropped on cache hits
     return {
@@ -400,7 +397,7 @@ def _wayback_fetch_uncached(url: str, ts: str) -> dict | None:
         "archive_url": archive_url,
         "status":      r.status_code,
         "mime":        mime,
-        "size":        len(r.content),
+        "size":        len(raw_bytes),
         "text":        text,
     }
 

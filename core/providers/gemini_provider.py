@@ -5,9 +5,11 @@ core/providers/gemini_provider.py — Google Gemini wrapper (``google-genai`` SD
 import os
 from typing import Iterator
 
-from cli.ui import console, THEME
+from core.logging_setup import get_logger
 from core.providers.backoff import _retry_with_backoff
 from core.providers.errors import ProviderError
+
+_log = get_logger(__name__)
 
 
 class GeminiGenerator:
@@ -42,7 +44,8 @@ class GeminiGenerator:
                 except TypeError:
                     self.client = genai.Client(api_key=api_key)
             except Exception as e:
-                console.print(f"  [{THEME['ERROR']}]✘[/]  Gemini init error: {e}")
+                _log.warning("Gemini init error: %s", e)
+                print(f"  ✘  Gemini init error: {e}")
 
     def _open_stream(self, prompt: str, system: str | None = None):
         kwargs: dict = {"model": self.model_name, "contents": prompt}
@@ -71,9 +74,9 @@ class GeminiGenerator:
                     "Gemini: client not initialized — check GOOGLE_API_KEY_FOR_GEMINI."
                 )
 
-        console.print(
-            f"  [{THEME['DIM']}]⟳ Generating with Gemini ({self.model_name})…[/]"
-        )
+        _log.debug("Generating with Gemini (%s)", self.model_name)
+        if render:
+            print(f"  ⟳ Generating with Gemini ({self.model_name})…", flush=True)
 
         try:
             stream = _retry_with_backoff(
@@ -100,7 +103,7 @@ class GeminiGenerator:
             raise ProviderError(f"Gemini: {e}") from e
 
         if render:
-            console.print()
+            print()
         try:
             for chunk in stream:
                 text = chunk.text or ""

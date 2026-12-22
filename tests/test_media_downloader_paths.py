@@ -41,9 +41,19 @@ def flat(capsys):
     ("audio/flac; rate=44100", ("audio", ".flac")),
     ("text/plain", ("other", ".bin")),
     ("image/png", ("images", ".png")),
+    ("image/../../evil", ("images", ".evil")),
+    (r"image/..\..\evil", ("images", ".evil")),
+    ("image/...", ("images", ".bin")),
 ])
 def test_mime_mapping(ctype, expected):
     assert md._resolve_mime_info(ctype) == expected
+
+
+def test_build_filename_sanitises_traversal_and_junk():
+    subdir, name = md._build_filename("https://acme.test/..", "image/png")
+    assert subdir == "images"
+    assert name == "media.png"
+    assert "/" not in name and "\\" not in name and ".." not in name
 
 
 def test_html_discovery():

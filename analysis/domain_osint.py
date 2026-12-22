@@ -28,7 +28,7 @@ import socket
 import ssl
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 
@@ -36,6 +36,7 @@ from cli.ui import (
     console, THEME,
     print_info, print_warn, print_error, print_success, make_table,
 )
+from core.net_safety import UnsafeURLError, validate_target_url
 from core.throttle import throttled, throttled_async
 
 
@@ -439,7 +440,7 @@ async def _email_security_fetch_async(domain: str) -> dict:
 
     spf = next((r for r in results[0] if r.lower().startswith("v=spf1")), None)
     dmarc = next((r for r in results[1] if r.lower().startswith("v=dmarc1")), None)
-    dkim_selectors = [s for s, found in zip(_DKIM_SELECTORS, results[2:]) if found]
+    dkim_selectors = [s for s, found in zip(_DKIM_SELECTORS, results[2:], strict=True) if found]
     return {"spf": spf, "dmarc": dmarc, "dkim_selectors": dkim_selectors}
 
 
@@ -602,37 +603,74 @@ def _http_headers_fetch(url: str) -> dict:
     single-key dict that holds the reason on failure.
     """
     try:
-        resp = requests.head(url, headers=_HEADERS, timeout=10, allow_redirects=True)
-        if resp.status_code >= 400:
-            resp = requests.get(url, headers=_HEADERS, timeout=10,
-                                allow_redirects=True, stream=True)
-    except requests.exceptions.RequestException as e:
+        current = validate_target_url(url)
+    except UnsafeURLError as e:
         return {"_error": str(e)}
-    return {"url": str(resp.url), "status": resp.status_code,
-            "headers": dict(resp.headers)}
+    try:
+        resp = None
+        for _ in range(6):
+            resp = requests.head(current, headers=_HEADERS, timeout=10, allow_redirects=False)
+            loc = resp.headers.get("Location") or resp.headers.get("location")
+            if resp.status_code in (301, 302, 303, 307, 308) and loc:
+                current = validate_target_url(urljoin(current, loc))
+                continue
+            break
+        if resp is not None and resp.status_code >= 400:
+            for _ in range(6):
+                resp = requests.get(current, headers=_HEADERS, timeout=10,
+                                    allow_redirects=False, stream=True)
+                loc = resp.headers.get("Location") or resp.headers.get("location")
+                if resp.status_code in (301, 302, 303, 307, 308) and loc:
+                    if hasattr(resp, "close"):
+                        resp.close()
+                    current = validate_target_url(urljoin(current, loc))
+                    continue
+                break
+    except (requests.exceptions.RequestException, UnsafeURLError) as e:
+        return {"_error": str(e)}
+    result = {"url": str(getattr(resp, "url", current)), "status": resp.status_code,
+              "headers": dict(resp.headers)}
+    if hasattr(resp, "close"):
+        resp.close()
+    return result
 
 
 async def _http_headers_fetch_async(url: str) -> dict:
     """Async HEAD-with-GET-fallback via aiohttp; falls back to a thread if missing."""
+    try:
+        current = validate_target_url(url)
+    except UnsafeURLError as e:
+        return {"_error": str(e)}
     if not _HAS_AIOHTTP:
-        return await asyncio.to_thread(_http_headers_fetch, url)
+        return await asyncio.to_thread(_http_headers_fetch, current)
     timeout = aiohttp.ClientTimeout(total=10)
     try:
         async with aiohttp.ClientSession(headers=_HEADERS, timeout=timeout) as sess:
-            async with sess.head(url, allow_redirects=True) as resp:
-                if resp.status >= 400:
-                    async with sess.get(url, allow_redirects=True) as resp2:
-                        return {
-                            "url":     str(resp2.url),
-                            "status":  resp2.status,
-                            "headers": dict(resp2.headers),
-                        }
-                return {
-                    "url":     str(resp.url),
-                    "status":  resp.status,
-                    "headers": dict(resp.headers),
-                }
-    except aiohttp.ClientError as e:
+            for _ in range(6):
+                async with sess.head(current, allow_redirects=False) as resp:
+                    loc = resp.headers.get("Location") or resp.headers.get("location")
+                    if resp.status in (301, 302, 303, 307, 308) and loc:
+                        current = validate_target_url(urljoin(current, loc))
+                        continue
+                    if resp.status >= 400:
+                        for _ in range(6):
+                            async with sess.get(current, allow_redirects=False) as resp2:
+                                loc2 = resp2.headers.get("Location") or resp2.headers.get("location")
+                                if resp2.status in (301, 302, 303, 307, 308) and loc2:
+                                    current = validate_target_url(urljoin(current, loc2))
+                                    continue
+                                return {
+                                    "url":     str(resp2.url),
+                                    "status":  resp2.status,
+                                    "headers": dict(resp2.headers),
+                                }
+                    return {
+                        "url":     str(resp.url),
+                        "status":  resp.status,
+                        "headers": dict(resp.headers),
+                    }
+            return {"_error": "too many redirects"}
+    except (aiohttp.ClientError, UnsafeURLError) as e:
         return {"_error": str(e)}
     except asyncio.TimeoutError:
         return {"_error": "timeout"}

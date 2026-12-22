@@ -205,6 +205,22 @@ class DBManager:
             console.print(f"  [{THEME['ERROR']}]✘[/]  Error fetching cases: {e}")
             return []
 
+    def get_case_by_name(self, name: str) -> dict | None:
+        """
+        Deep-fetches a saved case by its unique name, or returns None if absent.
+        """
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT id FROM cases WHERE name = ?", (name,)
+                ).fetchone()
+            if not row:
+                return None
+            return self.get_case_by_id(row[0])
+        except Exception as e:
+            console.print(f"  [{THEME['ERROR']}]✘[/]  Error loading case: {e}")
+            return None
+
     def get_case_by_id(self, case_id: int) -> dict | None:
         """
         Deep-fetches a case by ID, joining root metadata with its result nodes

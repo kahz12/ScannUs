@@ -95,53 +95,67 @@ def save_case() -> None:
         print_error(message)
 
 
-def load_case() -> bool:
+def load_case(name: str | None = None) -> bool:
     """
-    Lists all saved cases in a Rich table, prompts the user to select one by
-    number, and restores it into the global session state and the findings hub.
+    Loads a saved case and restores it into the global session state and the
+    findings hub.
+
+    When *name* is given, loads that case directly without prompting. Otherwise
+    lists all saved cases in a Rich table and prompts for a selection by number.
 
     Returns:
         True if a case was loaded successfully, False otherwise (no cases in
         the DB, invalid selection, missing data, or an empty case).
     """
     db = DBManager()
-    saved_cases = db.get_all_cases()
 
-    if not saved_cases:
-        print_warn("No saved cases found — save a search session first (option 'save').")
-        return False
+    if name is not None:
+        case_name = name.strip()
+        if not case_name:
+            print_error("Case name cannot be empty.")
+            return False
+        case_data = db.get_case_by_name(case_name)
+        if not case_data:
+            print_error(f"No case named '{case_name}' found.")
+            return False
+    else:
+        saved_cases = db.get_all_cases()
 
-    # Render the case list so the user can identify which number to enter.
-    tbl = make_table(
-        f"Saved Cases  [{THEME['DIM']}]({len(saved_cases)} total)[/]",
-        ("#",       THEME["DIM"]),
-        ("Name",    "bold white"),
-        ("Created", THEME["DIM"]),
-        show_lines=False,
-    )
-    for i, row in enumerate(saved_cases, 1):
-        # Each row from get_all_cases() is (id, name, created_at).
-        tbl.add_row(str(i), row[1], str(row[2]))
+        if not saved_cases:
+            print_warn("No saved cases found — save a search session first (option 'save').")
+            return False
 
-    console.print()
-    console.print(tbl)
+        # Render the case list so the user can identify which number to enter.
+        tbl = make_table(
+            f"Saved Cases  [{THEME['DIM']}]({len(saved_cases)} total)[/]",
+            ("#",       THEME["DIM"]),
+            ("Name",    "bold white"),
+            ("Created", THEME["DIM"]),
+            show_lines=False,
+        )
+        for i, row in enumerate(saved_cases, 1):
+            # Each row from get_all_cases() is (id, name, created_at).
+            tbl.add_row(str(i), row[1], str(row[2]))
 
-    choice = console.input(
-        f"\n  [{THEME['DIM']}]Select case number to load:[/] [{THEME['INPUT']}]❯[/] "
-    ).strip()
+        console.print()
+        console.print(tbl)
 
-    if not choice.isdigit() or not (1 <= int(choice) <= len(saved_cases)):
-        print_error(f"'{choice}' is not a valid selection.")
-        return False
+        choice = console.input(
+            f"\n  [{THEME['DIM']}]Select case number to load:[/] [{THEME['INPUT']}]❯[/] "
+        ).strip()
 
-    case_idx  = int(choice) - 1
-    case_id   = saved_cases[case_idx][0]
-    case_name = saved_cases[case_idx][1]
+        if not choice.isdigit() or not (1 <= int(choice) <= len(saved_cases)):
+            print_error(f"'{choice}' is not a valid selection.")
+            return False
 
-    case_data = db.get_case_by_id(case_id)
-    if not case_data:
-        print_error("Could not load case data from the database.")
-        return False
+        case_idx  = int(choice) - 1
+        case_id   = saved_cases[case_idx][0]
+        case_name = saved_cases[case_idx][1]
+
+        case_data = db.get_case_by_id(case_id)
+        if not case_data:
+            print_error("Could not load case data from the database.")
+            return False
 
     # Restore the session globals so menus and the AI planner can pick up
     # from where the previous session left off.

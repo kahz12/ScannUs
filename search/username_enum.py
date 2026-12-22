@@ -33,8 +33,9 @@ from cli.ui import (
     console, THEME,
     print_info, print_warn, print_error, print_success, make_table,
 )
+from core.cache import get_cache
 from core.config import DIR_REPORTS
-from core.throttle import throttled
+from core.throttle import get_bucket, throttled
 
 
 # ---------------------------------------------------------------------------
@@ -279,6 +280,17 @@ def _control_handle(username: str) -> str | None:
             return control
 
 
+def _handle_shape(username: str) -> str:
+    """
+    Normalised structural signature of *username* for caching control-handle
+    false-positive site sets across handles of the same shape.
+    """
+    seps = "".join(sorted({ch for ch in username if not ch.isalnum()}))
+    has_digit = int(any(ch.isdigit() for ch in username))
+    has_upper = int(any(ch.isupper() for ch in username))
+    return f"seps={seps}|digit={has_digit}|upper={has_upper}"
+
+
 def _lookup(backend: str, handle: str, timeout: int) -> list[dict]:
     """Runs one backend on one handle."""
     if backend == "sherlock":
@@ -286,34 +298,84 @@ def _lookup(backend: str, handle: str, timeout: int) -> list[dict]:
     return _run_maigret(handle, timeout)
 
 
+def _lookup_unthrottled(backend: str, handle: str, timeout: int) -> list[dict]:
+    """Runs one backend without acquiring a second token (caller already waited)."""
+    fn = _run_sherlock if backend == "sherlock" else _run_maigret
+    raw = getattr(fn, "__wrapped__", fn)
+    return raw(handle, timeout)
+
+
 def _enumerate(username: str, backend: str,
                timeout: int) -> tuple[list[dict], list[str], str | None]:
     """
-    Looks up *username* and its control handle in parallel.
+    Looks up *username* and filters false-positive sites using a control handle.
+
+    Both the final per-username result (12h TTL) and the control-handle
+    false-positive site set per handle shape (7d TTL) are persisted in the
+    shared SQLite cache. When a live run is needed, one token-bucket wait
+    guards the invocation so the real and control lookups truly run in parallel
+    without throttling each other.
 
     Returns:
         The rows for the sites that did not claim the control handle, the
         names of the sites left out, and the control handle (None when the
         handle is too short to have one).
     """
+    cache = get_cache()
+    result_key = cache.make_key(backend, username.lower())
+    cached = cache.get("username_enum", result_key)
+    if isinstance(cached, dict) and "rows" in cached:
+        return cached["rows"], cached.get("left_out") or [], cached.get("control")
+
     control = _control_handle(username)
-    print_info(
-        f"Running {backend} on '{username}'"
-        + (f" and on the made-up handle '{control}'" if control else "")
-        + f" (per-site timeout {timeout}s)…"
+    shape_key = cache.make_key(backend, _handle_shape(username)) if control else None
+    cached_control = cache.get("username_control", shape_key) if shape_key else None
+    has_cached_control = (
+        isinstance(cached_control, dict) and isinstance(cached_control.get("sites"), list)
     )
+
     if control is None:
-        return _lookup(backend, username, timeout), [], None
+        print_info(f"Running {backend} on '{username}' (per-site timeout {timeout}s)…")
+        get_bucket(backend).wait()
+        rows = _lookup_unthrottled(backend, username, timeout)
+        if rows:
+            cache.set("username_enum", result_key,
+                      {"rows": rows, "left_out": [], "control": None})
+        return rows, [], None
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        real = pool.submit(_lookup, backend, username, timeout)
-        made_up = pool.submit(_lookup, backend, control, timeout)
-        rows, control_rows = real.result(), made_up.result()
+    if has_cached_control:
+        claim_anything = set(cached_control["sites"])
+        control_label = cached_control.get("control") or control
+        print_info(
+            f"Running {backend} on '{username}' "
+            f"(using cached false-positive filter for this handle shape, timeout {timeout}s)…"
+        )
+        get_bucket(backend).wait()
+        rows = _lookup_unthrottled(backend, username, timeout)
+        control_rows_present = bool(claim_anything)
+    else:
+        print_info(
+            f"Running {backend} on '{username}' and on the made-up handle '{control}' "
+            f"(per-site timeout {timeout}s)…"
+        )
+        get_bucket(backend).wait()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            real = pool.submit(_lookup_unthrottled, backend, username, timeout)
+            made_up = pool.submit(_lookup_unthrottled, backend, control, timeout)
+            rows, control_rows = real.result(), made_up.result()
+        claim_anything = {r["site"] for r in control_rows}
+        control_label = control
+        control_rows_present = bool(control_rows)
+        if claim_anything:
+            cache.set("username_control", shape_key,
+                      {"control": control, "sites": sorted(claim_anything)})
 
-    claim_anything = {r["site"] for r in control_rows}
     kept = [r for r in rows if r["site"] not in claim_anything]
     left_out = sorted({r["site"] for r in rows} & claim_anything, key=str.lower)
-    return kept, left_out, control
+    if rows or control_rows_present:
+        cache.set("username_enum", result_key,
+                  {"rows": kept, "left_out": left_out, "control": control_label})
+    return kept, left_out, control_label
 
 
 # ---------------------------------------------------------------------------

@@ -95,14 +95,22 @@ def _btc_base58check_ok(addr: str) -> bool:
     return hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4] == checksum
 
 
+_BTC_BASE58_RE = re.compile(r"\b([13][1-9A-HJ-NP-Za-km-z]{25,34})\b")
+_BTC_BECH32_RE = re.compile(r"\b(bc1[02-9ac-hj-np-z]{6,87})\b")
+_ETH_RE = re.compile(r"\b(0x[a-fA-F0-9]{40})\b")
+_IPV4_RE = re.compile(r"(?<![\d.])((?:\d{1,3}\.){3}\d{1,3})(?!\.?\d)")
+_IPV6_RE = re.compile(r"(?<![0-9A-Fa-f:])([0-9A-Fa-f:]{4,})(?![0-9A-Fa-f:])")
+_MAC_RE = re.compile(r"\b((?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})\b")
+
+
 def _extract_btc(text: str) -> set[str]:
     """Extract Bitcoin addresses (P2PKH/P2SH via base58check, Bech32 structurally)."""
     found: set[str] = set()
-    for m in re.finditer(r"\b([13][1-9A-HJ-NP-Za-km-z]{25,34})\b", text):
+    for m in _BTC_BASE58_RE.finditer(text):
         cand = m.group(1)
         if _btc_base58check_ok(cand):
             found.add(cand)
-    for m in re.finditer(r"\b(bc1[02-9ac-hj-np-z]{6,87})\b", text):
+    for m in _BTC_BECH32_RE.finditer(text):
         found.add(m.group(1))
     return found
 
@@ -130,7 +138,7 @@ def _eth_eip55_ok(addr: str) -> bool:
 def _extract_eth(text: str) -> set[str]:
     """Extract Ethereum addresses (``0x`` + 40 hex chars), EIP-55 checked when mixed-case."""
     found: set[str] = set()
-    for m in re.finditer(r"\b(0x[a-fA-F0-9]{40})\b", text):
+    for m in _ETH_RE.finditer(text):
         cand = m.group(1)
         if _eth_eip55_ok(cand):
             found.add(cand)
@@ -151,7 +159,7 @@ _VERSION_PREFIX_RE = re.compile(
 def _extract_ipv4(text: str) -> set[str]:
     """Extract public IPv4 addresses (filtering private/reserved/version numbers)."""
     found: set[str] = set()
-    for m in re.finditer(r"(?<![\d.])((?:\d{1,3}\.){3}\d{1,3})(?!\.?\d)", text):
+    for m in _IPV4_RE.finditer(text):
         if _VERSION_PREFIX_RE.search(text[max(0, m.start() - 20):m.start()]):
             continue
         try:
@@ -168,7 +176,7 @@ def _extract_ipv4(text: str) -> set[str]:
 def _extract_ipv6(text: str) -> set[str]:
     """Extract public IPv6 addresses."""
     found: set[str] = set()
-    for m in re.finditer(r"(?<![0-9A-Fa-f:])([0-9A-Fa-f:]{4,})(?![0-9A-Fa-f:])", text):
+    for m in _IPV6_RE.finditer(text):
         cand = m.group(1)
         if cand.count(":") < 2:
             continue
@@ -186,6 +194,6 @@ def _extract_ipv6(text: str) -> set[str]:
 def _extract_mac(text: str) -> set[str]:
     """Extract MAC addresses (``XX:XX:XX:XX:XX:XX`` or ``XX-XX-XX-XX-XX-XX``)."""
     found: set[str] = set()
-    for m in re.finditer(r"\b((?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})\b", text):
+    for m in _MAC_RE.finditer(text):
         found.add(m.group(1).lower().replace("-", ":"))
     return found

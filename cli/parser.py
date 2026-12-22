@@ -136,11 +136,15 @@ def get_parser() -> argparse.ArgumentParser:
                          help="Enter the full interactive TUI investigation mode.")
     general.add_argument("--debug",             action="store_true",
                          help="Verbose debug logging to stderr + outputs/logs/scannus.log.")
+    general.add_argument("--allow-private",     action="store_true",
+                         help="Allow outbound fetches to private/loopback hosts (off by default).")
 
     # ── Case management ───────────────────────────────────────────────────
     cases = parser.add_argument_group("Case Management")
-    cases.add_argument("--load-case", action="store_true",
-                       help="Restore session state from a previously saved case.")
+    cases.add_argument("--load-case", type=str, nargs="?", const="__PROMPT__",
+                       metavar="NAME",
+                       help="Restore session state from a previously saved case "
+                            "(prompts if NAME is omitted).")
     cases.add_argument("--save-case", type=str, metavar="NAME",
                        help="Save the search or plan, with its findings and their origin, "
                             "as a new case.")

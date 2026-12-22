@@ -320,17 +320,19 @@ def interactive_analysis_menu(results: list, ia_agent=None) -> None:
     if not state.CURRENT_CASE["search_params"]:
         state.CURRENT_CASE["search_params"] = {"type": "manual", "value": "N/A"}
 
-    formatted = []
-    for i, r in enumerate(results):
-        formatted.append({
+    # Preserve previously accumulated results in the session case while
+    # displaying this result list with 1-based local indices.
+    state.add_results(results)
+
+    all_results = [
+        {
             "id":          i + 1,
             "title":       r.get("title", "N/A"),
             "description": r.get("description", "N/A"),
             "link":        r.get("link", "N/A"),
-        })
-    state.CURRENT_CASE["results"] = formatted
-
-    all_results = state.CURRENT_CASE["results"]
+        }
+        for i, r in enumerate(results)
+    ]
     total_pages = max(1, -(-len(all_results) // PAGE_SIZE))
     current_page = 0
     show_all = False

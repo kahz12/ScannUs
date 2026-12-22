@@ -15,6 +15,12 @@ from pyvis.network import Network
 
 from core.config import DIR_GRAPHS
 from core.logging_setup import get_logger
+from core.net_safety import (
+    MAX_HTML_BYTES,
+    UnsafeURLError,
+    read_bounded_text,
+    safe_requests_get,
+)
 from cli.ui import print_info, print_warn, print_error
 from search.smart_search import redact_sensitive
 
@@ -61,17 +67,21 @@ def _soup_fallback(html: str) -> str:
 
 def _fetch_and_clean(url: str) -> str | None:
     """Uncached implementation of :func:`get_text_from_url`."""
+    response = None
     try:
-        response = requests.get(url, headers=_HEADERS, timeout=15, allow_redirects=True)
+        response = safe_requests_get(requests.get, url, headers=_HEADERS, timeout=15, stream=True)
         response.raise_for_status()
 
-        # Validate Content-Type: only parse HTML/XHTML
+        # Validate Content-Type BEFORE reading the response body into memory
         ctype = response.headers.get("content-type", "").lower()
         if ctype and not any(t in ctype for t in ("text/html", "application/xhtml", "text/plain", "application/xml")):
             print_warn(f"Skipping non-HTML content ({ctype.split(';')[0]}) at {url}")
             return None
 
-        html = response.text
+        html = read_bounded_text(response, MAX_HTML_BYTES)
+        if html is None:
+            print_warn(f"Skipping oversized response (>{MAX_HTML_BYTES // (1024 * 1024)} MB) at {url}")
+            return None
         if not html.strip():
             return None
 
@@ -102,12 +112,18 @@ def _fetch_and_clean(url: str) -> str | None:
         # Tier 3 — BeautifulSoup fallback
         return _soup_fallback(html) or None
 
+    except UnsafeURLError as e:
+        print_error(f"Unsafe URL blocked ({url}): {e}")
+        return None
     except requests.exceptions.RequestException as e:
         print_error(f"Network error fetching {url}: {e}")
         return None
     except Exception as e:
         print_error(f"Unexpected error processing {url}: {e}")
         return None
+    finally:
+        if response is not None and hasattr(response, "close"):
+            response.close()
 
 
 def get_text_from_url(url: str) -> str | None:
@@ -370,7 +386,8 @@ If no relationships, respond with NO_RELATIONSHIPS.
         }
 
         net = Network(height="750px", width="100%",
-                      bgcolor="#1a1a2e", font_color="white", directed=True)
+                      bgcolor="#1a1a2e", font_color="white", directed=True,
+                      cdn_resources="in_line")
         net.set_options("""{"physics": {"stabilization": {"iterations": 150}}}""")
 
         nodes_added: set = set()

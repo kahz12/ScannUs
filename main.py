@@ -2,6 +2,7 @@ import sys
 
 from core.config import load_environment, env_config, openai_config, init_directories
 from core.logging_setup import setup_logging, get_logger
+from core.net_safety import set_allow_private
 from cli.ui import console, print_startup_banner
 from cli.parser import get_parser, show_custom_help
 from cli.menus import show_main_menu, select_ia_agent
@@ -33,6 +34,7 @@ def main():
     # straight from argv here because it must be live for both the CLI path
     # (parsed below) and the interactive TUI path (which never reaches parse).
     setup_logging(debug="--debug" in sys.argv)
+    set_allow_private("--allow-private" in sys.argv)
     log = get_logger(__name__)
     log.info("ScannUs starting (argv=%s)", sys.argv[1:])
 
@@ -227,21 +229,25 @@ def main():
         zip_file_name = "downloaded_media.zip"
         sys.exit(0 if download_media(args.media_scrape, zip_file_name) else 1)
 
-    # Lazily initialize AI agent only if explicitly requested for NLP tasks
+    # Route: Reload serialized state from previous investigations (no AI required;
+    # AI-only actions prompt on demand inside the interactive views).
+    if args.load_case:
+        case_name = None if args.load_case == "__PROMPT__" else args.load_case
+        loaded = load_case() if case_name is None else load_case(case_name)
+        if not loaded:
+            sys.exit(1)
+        from cli.menus import open_loaded_case
+        open_loaded_case(None)
+        sys.exit(0)
+
+    # Lazily initialize AI agent only when an AI-only CLI action is requested.
+    # Interactive search (-i) prompts for an AI agent lazily if needed.
     ia_agent = None
-    if args.google_dorks or args.interactive or args.load_case:
+    if args.google_dorks:
         ia_agent = select_ia_agent()
-        if not ia_agent and (args.google_dorks or args.interactive or args.load_case):
+        if not ia_agent:
             console.print("[bold red]An AI agent is required for this action, but initialization failed.[/bold red]")
             sys.exit(1)
-
-    # Route: Reload serialized state from previous investigations
-    if args.load_case:
-        if not load_case():
-            sys.exit(1)
-        from cli.menus import interactive_analysis_menu
-        interactive_analysis_menu(state.LAST_RESULTS, ia_agent)
-        sys.exit(0)
 
 
     # Route: LLM-based dork generation
@@ -265,9 +271,9 @@ def main():
         if args.phone:    guided_parts.append(f'"{args.phone}"')
         if args.search:   guided_parts.append(f'"{args.search}"')
         
-        # Aggregate parameters into a logical AND query
+        # Aggregate parameters with implicit space-AND so every engine handles them
         if guided_parts:
-            query = " AND ".join(guided_parts)
+            query = " ".join(guided_parts)
 
     # Validate that at least one search parameter or query is present
     if not query:

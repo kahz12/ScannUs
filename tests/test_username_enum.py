@@ -7,7 +7,9 @@ import re
 import pytest
 
 from core import planner
+from core.cache import SQLiteCache
 from core.findings import FindingsHub
+from core.throttle import reset_buckets
 from search import username_enum as ue
 
 
@@ -37,6 +39,9 @@ def backend(monkeypatch, tmp_path):
 
     calls = type("Calls", (list,), {})()
     calls.control_rows = None
+    cache = SQLiteCache(str(tmp_path / "cache.db"))
+    monkeypatch.setattr(ue, "get_cache", lambda: cache)
+    reset_buckets()
     monkeypatch.setattr(ue, "_run_sherlock", fake)
     monkeypatch.setattr(ue, "_SHERLOCK_BIN", "sherlock")
     monkeypatch.setattr(ue, "DIR_REPORTS", str(tmp_path))
@@ -108,6 +113,34 @@ class TestFalsePositives:
 
         assert result["summary"] == "username_enum: 2 claimed account(s) for @jperez.7q"
         assert all("ghost" not in f.value and "echo" not in f.value for f in hub.of_kind("url"))
+
+    def test_results_and_control_shape_are_cached(self, backend, monkeypatch):
+        # First handle runs real + control (2 backend invocations)
+        first = ue.enumerate_username("jperez.7q")
+        assert len(backend) == 2
+
+        # Exact same handle hits cache (0 new invocations)
+        second = ue.enumerate_username("jperez.7q")
+        assert second == first
+        assert len(backend) == 2
+
+        # Different handle with the same shape reuses cached control false-positives (1 invocation)
+        monkeypatch.setattr(
+            ue, "_run_sherlock",
+            lambda h, timeout=20: backend.append(h) or [row(s, h) for s in ["GitHub", *CLAIMS_ANYTHING]],
+        )
+        other = ue.enumerate_username("mgarcia.2k")
+        assert [r["site"] for r in other] == ["GitHub"]
+        assert len(backend) == 3
+
+    def test_parallel_real_and_control_wait_on_throttle_only_once(self, backend, monkeypatch):
+        waits = []
+        monkeypatch.setattr(ue, "get_bucket",
+                            lambda ns: type("B", (), {"wait": lambda self: waits.append(ns)})())
+
+        ue.enumerate_username("jperez.7q")
+
+        assert waits == ["sherlock"]
 
 
 def maigret_site(site, handle, status):

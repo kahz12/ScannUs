@@ -21,6 +21,7 @@ import warnings
 import requests
 
 from cli.ui import console, THEME, print_info, print_warn, print_error, make_table
+from core.net_safety import UnsafeURLError, validate_target_url
 
 
 # ---------------------------------------------------------------------------
@@ -198,6 +199,12 @@ def detect_technologies(url: str) -> tuple[str, list[tuple[str, str, str]]]:
     Returns a tuple ``(backend_name, technologies)`` where ``technologies`` is
     a list of ``(name, version, category)`` entries.
     """
+    try:
+        url = validate_target_url(url)
+    except UnsafeURLError as e:
+        print_error(f"Technology scan blocked: {e}")
+        return ("none", [])
+
     if _HAS_WAPPALYZER:
         mode, techs = _detect_wappalyzer(url)
         if techs:

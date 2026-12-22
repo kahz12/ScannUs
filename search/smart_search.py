@@ -262,56 +262,38 @@ class SmartSearch:
     def reverse_image_search(self, image_url):
         """Yandex reverse image search via headless Firefox Selenium."""
         try:
-            from selenium import webdriver
-            from selenium.webdriver.firefox.options import Options
             from selenium.webdriver.common.by import By
             from selenium.webdriver.support.ui import WebDriverWait
             from selenium.webdriver.support import expected_conditions as EC
-            from selenium.webdriver.firefox.service import Service
+            from utils.browser import headless_firefox
         except ImportError:
             return []
 
-        options = Options()
-        options.add_argument("--headless")
-
-        service = None
-        termux_gecko = "/data/data/com.termux/files/usr/bin/geckodriver"
-        if os.path.exists(termux_gecko):
-            service = Service(executable_path=termux_gecko)
-
-        driver = None
         try:
-            driver = (webdriver.Firefox(options=options, service=service)
-                      if service else webdriver.Firefox(options=options))
-            search_url = f"https://yandex.com/images/search?rpt=imageview&url={image_url}"
-            driver.get(search_url)
-            WebDriverWait(driver, 40).until(
-                EC.presence_of_element_located((By.CSS_SELECTOR, "li.CbirSites-Item"))
-            )
-            results = []
-            for container in driver.find_elements(By.CSS_SELECTOR, "li.CbirSites-Item"):
-                try:
-                    title = container.find_element(
-                        By.CSS_SELECTOR, "div.CbirSites-ItemTitle").text
-                    link = container.find_element(
-                        By.CSS_SELECTOR, "a.CbirSites-ItemLink").get_attribute("href")
-                    if link and title:
-                        results.append({
-                            "title":       title,
-                            "link":        link,
-                            "description": f"Source: {urlparse(link).netloc}",
-                        })
-                except Exception:
-                    continue
-            return results
+            with headless_firefox(timeout=None) as driver:
+                search_url = f"https://yandex.com/images/search?rpt=imageview&url={image_url}"
+                driver.get(search_url)
+                WebDriverWait(driver, 40).until(
+                    EC.presence_of_element_located((By.CSS_SELECTOR, "li.CbirSites-Item"))
+                )
+                results = []
+                for container in driver.find_elements(By.CSS_SELECTOR, "li.CbirSites-Item"):
+                    try:
+                        title = container.find_element(
+                            By.CSS_SELECTOR, "div.CbirSites-ItemTitle").text
+                        link = container.find_element(
+                            By.CSS_SELECTOR, "a.CbirSites-ItemLink").get_attribute("href")
+                        if link and title:
+                            results.append({
+                                "title":       title,
+                                "link":        link,
+                                "description": f"Source: {urlparse(link).netloc}",
+                            })
+                    except Exception:
+                        continue
+                return results
         except Exception:
             return []
-        finally:
-            if driver:
-                try:
-                    driver.quit()
-                except Exception:
-                    _log.debug("selenium driver.quit() failed during cleanup", exc_info=True)
 
 
 __all__ = [

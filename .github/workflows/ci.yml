@@ -57,5 +57,5 @@ jobs:
       - name: Run tests with coverage
         if: matrix.python-version == '3.14'
         run: |
-          pytest --cov
+          pytest --cov --cov-fail-under=93
           coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"

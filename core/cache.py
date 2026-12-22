@@ -62,11 +62,13 @@ DEFAULT_TTL: dict[str, int] = {
     "hibp_password": 30 * 24 * 60 * 60,   # 30d — k-anon range responses are append-only;
                                           #       a cached "clean" result stays valid
                                           #       for a month before we re-check.
-    "email_enum":    12 * 60 * 60,        # 12h — Holehe service-presence checks; matches
+    "email_enum":       12 * 60 * 60,     # 12h — Holehe service-presence checks; matches
                                           #       hibp_account since both key on email and
                                           #       services rarely flip overnight. Each run
                                           #       hits ~120 endpoints, so caching is worth it.
-    "default":       6  * 60 * 60,
+    "username_enum":    12 * 60 * 60,     # 12h — Sherlock/Maigret handle checks (400-3000 sites)
+    "username_control": 7  * 24 * 60 * 60, # 7d — false-positive control sites per handle shape
+    "default":          6  * 60 * 60,
 }
 
 
@@ -124,6 +126,10 @@ class SQLiteCache:
         os.makedirs(os.path.dirname(self.db_path) or ".", exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+        try:
+            os.chmod(self.db_path, 0o600)
+        except OSError:
+            pass
 
     def _maybe_purge(self) -> None:
         """Reclaim expired rows at startup and every five minutes of activity."""

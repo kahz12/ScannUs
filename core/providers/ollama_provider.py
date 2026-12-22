@@ -6,9 +6,11 @@ import json
 import os
 from typing import Iterator
 
-from cli.ui import console, THEME
+from core.logging_setup import get_logger
 from core.providers.backoff import _retry_with_backoff
 from core.providers.errors import ProviderError
+
+_log = get_logger(__name__)
 
 
 class OllamaGenerator:
@@ -83,10 +85,9 @@ class OllamaGenerator:
             raise ProviderError(f"Ollama: daemon not reachable at {self.host}. "
                                 f"Start it with `ollama serve` or set OLLAMA_HOST.")
 
-        console.print(
-            f"  [{THEME['DIM']}]⟳ Generating with Ollama "
-            f"({self.model_name} @ {self.host})…[/]"
-        )
+        _log.debug("Generating with Ollama (%s @ %s)", self.model_name, self.host)
+        if render:
+            print(f"  ⟳ Generating with Ollama ({self.model_name} @ {self.host})…", flush=True)
 
         payload: dict = {"model": self.model_name, "prompt": prompt, "stream": True}
         if system:
@@ -106,7 +107,7 @@ class OllamaGenerator:
             raise ProviderError(f"Ollama: {e}") from e
 
         if render:
-            console.print()
+            print()
         try:
             for raw_line in response.iter_lines(decode_unicode=True):
                 if not raw_line:

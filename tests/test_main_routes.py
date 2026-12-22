@@ -147,13 +147,24 @@ class TestAiRoutes:
         assert "An AI agent is required" in flat()
 
     @pytest.mark.parametrize("loaded, code", [(False, 1), (True, 0)])
-    def test_load_case(self, run, agent, monkeypatch, record, loaded, code):
-        browser = record()
-        monkeypatch.setattr(main, "load_case", lambda: loaded)
-        monkeypatch.setattr("cli.menus.interactive_analysis_menu", browser)
+    def test_load_case_works_without_ai(self, run, monkeypatch, record, loaded, code):
+        opened = record()
+        monkeypatch.setattr(main, "select_ia_agent", lambda: pytest.fail("should not ask for AI"))
+        monkeypatch.setattr(main, "load_case", lambda *a: loaded)
+        monkeypatch.setattr("cli.menus.open_loaded_case", opened)
 
         assert run("--load-case") == code
-        assert len(browser.calls) == (1 if loaded else 0)
+        assert len(opened.calls) == (1 if loaded else 0)
+
+    def test_load_case_by_name(self, run, monkeypatch, record):
+        seen = []
+        opened = record()
+        monkeypatch.setattr(main, "load_case", lambda name=None: seen.append(name) or True)
+        monkeypatch.setattr("cli.menus.open_loaded_case", opened)
+
+        assert run("--load-case", "acme") == 0
+        assert seen == ["acme"]
+        assert len(opened.calls) == 1
 
 
 class TestSearchRoute:
@@ -170,13 +181,13 @@ class TestSearchRoute:
         assert run("-n", "Ana Lee", "-u", "alee", "-b", "CEO") is None
 
         (query, *_), _ = searches.search.calls[0]
-        assert query == '"Ana Lee" AND "alee" AND "CEO"'
+        assert query == '"Ana Lee" "alee" "CEO"'
 
     def test_email_or_phone_runs_a_deep_search(self, run, searches):
         assert run("-e", "ana@acme.test", "-t", "+14155552671") is None
 
         (query, *_), _ = searches.deep.calls[0]
-        assert query == '"ana@acme.test" AND "+14155552671"'
+        assert query == '"ana@acme.test" "+14155552671"'
         assert searches.search.calls == []
 
     def test_no_query(self, run, searches, flat):
@@ -190,12 +201,14 @@ class TestSearchRoute:
 
     def test_interactive_search_leaves_exports_to_its_menu(self, run, searches, monkeypatch,
                                                           record):
-        monkeypatch.setattr(main, "select_ia_agent", lambda: "agent")
+        monkeypatch.setattr(main, "select_ia_agent", lambda: pytest.fail("should not ask for AI"))
         exported = record()
         monkeypatch.setattr(main, "_export_results", exported)
 
         assert run("-q", "acme", "-i") is None
         assert exported.calls == []
+        assert searches.search.calls[0][0][4] is True
+        assert searches.search.calls[0][0][5] is None
 
     @pytest.mark.parametrize("types, fetched", [
         ("pdf", ["https://acme.test/report.pdf"]),

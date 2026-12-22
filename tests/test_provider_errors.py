@@ -146,6 +146,12 @@ class TestCallers:
         assert IAAgent(gemini).generate_gdork("acme staff") is None
         assert "client not initialized" in " ".join(capsys.readouterr().out.split())
 
+    def test_silent_stream_writes_nothing_to_stdout(self, gemini, capsys):
+        gemini_stream(gemini, iter([SimpleNamespace(text="ok")]))
+
+        assert list(gemini.stream("prompt", render=False)) == ["ok"]
+        assert capsys.readouterr().out == ""
+
 
 class TestOllamaModels:
     @pytest.fixture

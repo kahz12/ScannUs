@@ -105,7 +105,7 @@ class BraveSearch:
                 if not final_results:
                     if isinstance(e, EngineUnavailableError):
                         raise
-                    raise RuntimeError(f"Brave Search API Error (page {offset + 1}): {e}")
+                    raise RuntimeError(f"Brave Search API Error (page {offset + 1}): {e}") from e
                 # Incomplete set: keep what was paid for, but leave it out of
                 # the cache so a later run can fetch every page.
                 print_warn(f"Brave failed on page {offset + 1} — returning "

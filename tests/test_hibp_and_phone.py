@@ -101,6 +101,8 @@ class TestPhoneOsint:
         kinds = {fp["kind"] for fp in report["footprint"]}
         assert kinds == {"search", "link"}
         assert any("wa.me/14155552671" in fp["value"] for fp in report["footprint"])
+        social = next(fp["value"] for fp in report["footprint"] if "Social" in fp["label"])
+        assert social.startswith('("+14155552671" OR "(415) 555-2671") ')
 
     def test_colombian_number_with_and_without_region_hint(self):
         for hint in ("CO", None):

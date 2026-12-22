@@ -9,6 +9,7 @@ Supported metadata extractors:
 """
 
 import os
+import re
 import datetime
 import hashlib
 import requests
@@ -17,6 +18,7 @@ from rich.table import Table
 
 from cli.ui import console, THEME, print_success, print_error, print_warn, print_info
 from core.config import DIR_DOWNLOADS
+from core.net_safety import UnsafeURLError, validate_target_url
 
 
 # ---------------------------------------------------------------------------
@@ -188,16 +190,26 @@ class FileDownload:
 
     # ---------------------- Downloading -----------------------------------
 
+    @staticmethod
+    def _safe_filename(raw_name: str, url: str) -> tuple[str, bool]:
+        """Sanitises a URL-derived filename; falls back to an MD5-based name if unsafe."""
+        cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", (raw_name or "").strip()).strip(".")
+        if not cleaned or cleaned in (".", ".."):
+            return hashlib.md5(url.encode()).hexdigest() + ".bin", True
+        return cleaned[:160], False
+
     def download_file(self, url: str, extract_metadata: bool = False) -> str | None:
         """
         Streams a binary file to disk. Returns the local path on success.
         """
         try:
+            url = validate_target_url(url)
             parsed = urlparse(url)
-            filename = os.path.basename(parsed.path)
-            if not filename:
-                filename = hashlib.md5(url.encode()).hexdigest() + ".bin"
-                print_warn(f"No filename in URL — using hash: {filename}")
+            raw_name = os.path.basename(parsed.path)
+            filename, used_hash = self._safe_filename(raw_name, url)
+            if used_hash:
+                reason = "No filename in URL" if not raw_name else "Unsafe filename in URL"
+                print_warn(f"{reason} — using hash: {filename}")
 
             full_path = os.path.join(self.directory, filename)
             print_info(f"Downloading [green]{filename}[/green] from {url}")
@@ -226,6 +238,8 @@ class FileDownload:
                 self.extract_metadata(full_path)
             return full_path
 
+        except UnsafeURLError as e:
+            print_error(f"Download blocked ({url}): {e}")
         except requests.exceptions.RequestException as e:
             print_error(f"Network error downloading {url}: {e}")
         except Exception as e:

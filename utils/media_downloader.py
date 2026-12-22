@@ -21,6 +21,9 @@ from rich.box import ROUNDED
 from cli.ui import console, THEME, print_info, print_warn, print_success
 from core.config import DIR_MEDIA
 from core.logging_setup import get_logger
+from core.net_safety import UnsafeURLError, validate_target_url
+from core.throttle import _parse_retry_after
+from utils.browser import headless_firefox, scroll_to_bottom
 
 _log = get_logger(__name__)
 
@@ -55,6 +58,24 @@ MIME_MAP = {
 }
 
 
+def _safe_mime_ext(mime: str, fallback_ext: str) -> str:
+    """Extracts a filesystem-safe extension from a MIME subtype."""
+    parts = mime.split("/", 1)
+    if len(parts) < 2:
+        return fallback_ext
+    subtype = parts[1].split("+", 1)[0]
+    cleaned = re.sub(r"[^a-z0-9-]+", "", subtype).strip("-")[:16]
+    return f".{cleaned}" if cleaned else fallback_ext
+
+
+def _safe_filename_part(name: str, fallback: str = "media") -> str:
+    """Strips path separators and unsafe characters from a filename stem."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name or "").strip("._")
+    if not cleaned or cleaned in (".", ".."):
+        return fallback
+    return cleaned[:120]
+
+
 def _resolve_mime_info(content_type: str, fallback_ext: str = '.bin') -> tuple[str, str]:
     """
     Resolves the target subdirectory and file extension from a Content-Type header.
@@ -75,16 +96,13 @@ def _resolve_mime_info(content_type: str, fallback_ext: str = '.bin') -> tuple[s
     if mime in MIME_MAP:
         return MIME_MAP[mime]
 
-    # Generic fallback by major type
+    # Generic fallback by major type (sanitised against path traversal / junk)
     if mime.startswith('image/'):
-        ext = '.' + mime.split('/')[1]
-        return 'images', ext
+        return 'images', _safe_mime_ext(mime, fallback_ext)
     if mime.startswith('video/'):
-        ext = '.' + mime.split('/')[1]
-        return 'videos', ext
+        return 'videos', _safe_mime_ext(mime, fallback_ext)
     if mime.startswith('audio/'):
-        ext = '.' + mime.split('/')[1]
-        return 'audio', ext
+        return 'audio', _safe_mime_ext(mime, fallback_ext)
 
     return 'other', fallback_ext
 
@@ -102,16 +120,19 @@ def _build_filename(media_url: str, content_type: str) -> tuple[str, str]:
         Tuple of (subdirectory_name, filename_with_extension).
     """
     parsed = urlparse(media_url)
-    base_name = os.path.basename(parsed.path)
+    base_name = os.path.basename(parsed.path.rstrip("/"))
 
     # Strip existing extension to allow MIME-derived extension to take precedence
-    stem, existing_ext = os.path.splitext(base_name)
+    raw_stem, raw_ext = os.path.splitext(base_name)
+    stem = _safe_filename_part(raw_stem, fallback="media")
+    clean_ext = re.sub(r"[^A-Za-z0-9-]+", "", raw_ext.lstrip(".")).lower()[:12]
+    existing_ext = f".{clean_ext}" if clean_ext else ""
 
     subdir, mime_ext = _resolve_mime_info(content_type, fallback_ext=existing_ext or '.bin')
 
     # Keep URL-derived name if it already has a valid extension, otherwise apply MIME ext
     final_ext = existing_ext if existing_ext else mime_ext
-    file_name = (stem or 'media') + final_ext
+    file_name = stem + final_ext
 
     return subdir, file_name
 
@@ -151,7 +172,12 @@ def _fetch_with_retry(url: str, headers: dict, max_retries: int = 3,
             permanent = response is not None and response.status_code not in retryable_status_codes
             if permanent or attempt == max_retries:
                 raise
-            wait = base_delay * (2 ** attempt)   # 1s → 2s → 4s
+            retry_hdr = (
+                response.headers.get("Retry-After")
+                if response is not None and getattr(response, "headers", None)
+                else None
+            )
+            wait = _parse_retry_after(retry_hdr, base_delay * (2 ** attempt))
             console.print(
                 f"  [dim]Retry {attempt + 1}/{max_retries} for {url[:60]}… "
                 f"waiting {wait:.0f}s[/dim]"
@@ -451,7 +477,8 @@ async def _async_download_single(
                 if resp.status >= 400:
                     last_error = f"HTTP {resp.status} for {media_url}"
                     if resp.status in retryable_status_codes and attempt < max_retries:
-                        await asyncio.sleep(base_delay * (2 ** attempt))
+                        retry_hdr = resp.headers.get("Retry-After") if resp.headers else None
+                        await asyncio.sleep(_parse_retry_after(retry_hdr, base_delay * (2 ** attempt)))
                         continue
                     progress.advance(overall_task_id)
                     return False, last_error
@@ -638,95 +665,82 @@ def _extract_video_urls_selenium_interaction(url: str) -> list[str]:
         List of discovered video URLs (src attributes or manifest URLs).
     """
     try:
-        from selenium import webdriver
-        from selenium.webdriver.firefox.options import Options
-        from selenium.webdriver.firefox.service import Service
         from selenium.webdriver.common.by import By
     except ImportError:
         print_warn("Selenium not available for interactive video extraction.")
         return []
 
-    options = Options()
-    options.add_argument("--headless")
-
-    geckodriver_path = "/data/data/com.termux/files/usr/bin/geckodriver"
-    service = Service(executable_path=geckodriver_path) if os.path.exists(geckodriver_path) else None
-
-    driver = None
     video_urls: list[str] = []
 
     try:
         print_info("Launching headless browser for interactive video extraction…")
-        driver = webdriver.Firefox(options=options, service=service) \
-            if service else webdriver.Firefox(options=options)
-        driver.set_page_load_timeout(45)
-        driver.get(url)
+        with headless_firefox(timeout=45) as driver:
+            driver.get(url)
 
-        # Scroll to trigger lazy-loading
-        for _ in range(4):
-            driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
-            time.sleep(1.5)
+            # Scroll to trigger lazy-loading
+            scroll_to_bottom(driver, max_scrolls=4, pause=1.5,
+                             stop_when_unchanged=False, sleep_fn=time.sleep)
 
-        # Click play buttons — common CSS selectors for video players
-        PLAY_SELECTORS = [
-            "[class*='play']",
-            "[aria-label*='Play']",
-            "[data-testid*='play']",
-            "button[class*='play']",
-            ".vjs-big-play-button",          # Video.js
-            ".ytp-large-play-button",         # YouTube
-            ".plyr__control--overlaid",       # Plyr.io
-            ".jwplayer .jw-icon-display",     # JW Player
-            "video",                          # Click the video element directly
-        ]
+            # Click play buttons — common CSS selectors for video players
+            PLAY_SELECTORS = [
+                "[class*='play']",
+                "[aria-label*='Play']",
+                "[data-testid*='play']",
+                "button[class*='play']",
+                ".vjs-big-play-button",          # Video.js
+                ".ytp-large-play-button",         # YouTube
+                ".plyr__control--overlaid",       # Plyr.io
+                ".jwplayer .jw-icon-display",     # JW Player
+                "video",                          # Click the video element directly
+            ]
 
-        clicked = 0
-        for selector in PLAY_SELECTORS:
-            try:
-                elements = driver.find_elements(By.CSS_SELECTOR, selector)
-                for el in elements[:5]:   # limit to first 5 per selector
-                    try:
-                        driver.execute_script("arguments[0].scrollIntoView(true);", el)
-                        driver.execute_script("arguments[0].click();", el)
-                        clicked += 1
-                    except Exception:
-                        _log.debug("play-element click failed (selector=%s)", selector,
-                                   exc_info=True)
-            except Exception:
-                _log.debug("play-selector scan failed (selector=%s)", selector, exc_info=True)
+            clicked = 0
+            for selector in PLAY_SELECTORS:
+                try:
+                    elements = driver.find_elements(By.CSS_SELECTOR, selector)
+                    for el in elements[:5]:   # limit to first 5 per selector
+                        try:
+                            driver.execute_script("arguments[0].scrollIntoView(true);", el)
+                            driver.execute_script("arguments[0].click();", el)
+                            clicked += 1
+                        except Exception:
+                            _log.debug("play-element click failed (selector=%s)", selector,
+                                       exc_info=True)
+                except Exception:
+                    _log.debug("play-selector scan failed (selector=%s)", selector, exc_info=True)
 
-        if clicked:
-            print_info(f"  Clicked {clicked} play element(s). Waiting for player init…")
-            time.sleep(2)   # time most players need to set <video src> after a click
-        else:
-            print_info("  No play buttons found — reading DOM directly.")
+            if clicked:
+                print_info(f"  Clicked {clicked} play element(s). Waiting for player init…")
+                time.sleep(2)   # time most players need to set <video src> after a click
+            else:
+                print_info("  No play buttons found — reading DOM directly.")
 
-        # Collect <video src> from the live DOM
-        page_source = driver.page_source
-        videos = driver.find_elements(By.TAG_NAME, "video")
-        for v in videos:
-            src = v.get_attribute("src") or v.get_attribute("currentSrc")
-            if src and not src.startswith("blob:") and not src.startswith("data:"):
-                video_urls.append(src)
-            # Check child <source> elements
-            sources = v.find_elements(By.TAG_NAME, "source")
-            for s in sources:
-                s_src = s.get_attribute("src")
-                if s_src and not s_src.startswith("blob:"):
-                    video_urls.append(urljoin(url, s_src))
+            # Collect <video src> from the live DOM
+            page_source = driver.page_source
+            videos = driver.find_elements(By.TAG_NAME, "video")
+            for v in videos:
+                src = v.get_attribute("src") or v.get_attribute("currentSrc")
+                if src and not src.startswith("blob:") and not src.startswith("data:"):
+                    video_urls.append(src)
+                # Check child <source> elements
+                sources = v.find_elements(By.TAG_NAME, "source")
+                for s in sources:
+                    s_src = s.get_attribute("src")
+                    if s_src and not s_src.startswith("blob:"):
+                        video_urls.append(urljoin(url, s_src))
 
-        # Scan page source for HLS/DASH manifest URLs
-        hls_dash = re.findall(
-            r'https?://[^\s\'"<>]+\.(?:m3u8|mpd)(?:[^\s\'"<>]*)?',
-            page_source
-        )
-        video_urls.extend(hls_dash)
+            # Scan page source for HLS/DASH manifest URLs
+            hls_dash = re.findall(
+                r'https?://[^\s\'"<>]+\.(?:m3u8|mpd)(?:[^\s\'"<>]*)?',
+                page_source
+            )
+            video_urls.extend(hls_dash)
 
+    except ImportError:
+        print_warn("Selenium not available for interactive video extraction.")
+        return []
     except Exception as e:
         print_warn(f"Interactive Selenium extraction failed: {e}")
-    finally:
-        if driver:
-            driver.quit()
 
     return list(dict.fromkeys(video_urls))
 
@@ -769,45 +783,18 @@ def _scrape_media_urls_dynamic(url: str, media_type: str) -> list[str] | None:
         or None when the page could not be rendered.
     """
     try:
-        from selenium import webdriver
-        from selenium.webdriver.firefox.options import Options
-        from selenium.webdriver.firefox.service import Service
+        console.print("[cyan]Launching headless browser for JS rendering...[/cyan]")
+        with headless_firefox(timeout=45) as driver:
+            driver.get(url)
+            scroll_to_bottom(driver, max_scrolls=4, pause=2, sleep_fn=time.sleep)
+            html = driver.page_source
+
     except ImportError:
         console.print("[bold red]Selenium is not installed. Cannot use dynamic scraping.[/bold red]")
         return None
-
-    options = Options()
-    options.add_argument("--headless")
-
-    # Support Termux path for geckodriver
-    geckodriver_path = "/data/data/com.termux/files/usr/bin/geckodriver"
-    service = Service(executable_path=geckodriver_path) if os.path.exists(geckodriver_path) else None
-
-    driver = None
-    try:
-        console.print("[cyan]Launching headless browser for JS rendering...[/cyan]")
-        driver = webdriver.Firefox(options=options, service=service) if service else webdriver.Firefox(options=options)
-        driver.set_page_load_timeout(45)
-        driver.get(url)
-
-        # Incremental scroll to trigger lazy-load hydration
-        last_height = driver.execute_script("return document.body.scrollHeight")
-        for _ in range(4):
-            driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
-            time.sleep(2)
-            new_height = driver.execute_script("return document.body.scrollHeight")
-            if new_height == last_height:
-                break
-            last_height = new_height
-
-        html = driver.page_source
-
     except Exception as e:
         console.print(f"[bold red]Selenium error:[/bold red] {e}")
         return None
-    finally:
-        if driver:
-            driver.quit()
 
     return _extract_media_urls_from_html(html, url, media_type)
 
@@ -892,6 +879,12 @@ def download_media(
         because the page could not be read or the downloads failed. A run
         that saved at least one file is True despite other failures.
     """
+    try:
+        url = validate_target_url(url)
+    except UnsafeURLError as e:
+        console.print(f"[bold red]Media scrape blocked:[/bold red] {e}")
+        return False
+
     output_zip_path = os.path.join(DIR_MEDIA, os.path.basename(output_path))
 
     headers = {

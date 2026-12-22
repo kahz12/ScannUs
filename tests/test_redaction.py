@@ -60,6 +60,10 @@ def test_a_longer_number_that_contains_the_value_is_left_alone():
 
 def test_empty_text():
     assert redact_sensitive("") == ""
+    assert redact_sensitive("short") == "short"
+    assert redact_sensitive("no digits or markers anywhere here") == (
+        "no digits or markers anywhere here"
+    )
 
 
 def test_nested_results_are_withheld_and_other_values_kept():

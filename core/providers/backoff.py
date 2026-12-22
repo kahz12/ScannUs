@@ -9,8 +9,10 @@ caller. Non-transient failures propagate immediately.
 import time
 from typing import Callable
 
-from cli.ui import console, THEME
+from core.logging_setup import get_logger
 from core.throttle import backoff_delay
+
+_log = get_logger(__name__)
 
 
 _DEFAULT_MAX_RETRIES = 3
@@ -54,9 +56,9 @@ def _retry_with_backoff(
             if attempt >= max_retries or not _is_transient_error(e):
                 raise
             delay = backoff_delay(attempt, base=base_delay, cap=max_delay)
-            console.print(
-                f"  [{THEME['DIM']}]↻ {label}: transient error "
-                f"(attempt {attempt + 1}/{max_retries}) — retrying in {delay:.1f}s[/]"
+            _log.warning(
+                "%s: transient error (attempt %d/%d) — retrying in %.1fs: %s",
+                label, attempt + 1, max_retries, delay, e,
             )
             time.sleep(delay)
     if last_exc:

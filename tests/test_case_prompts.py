@@ -123,6 +123,24 @@ class TestLoad:
         assert case_manager.load_case() is False
         assert "exists but it is empty" in flat()
 
+    def test_load_by_name_directly(self, session, flat):
+        with_results()
+        case_manager.save_case_as("acme")
+        state.CURRENT_CASE["results"] = []
+        state.LAST_RESULTS = []
+
+        assert case_manager.load_case("acme") is True
+        assert len(state.LAST_RESULTS) == 1
+        assert "acme" in flat()
+
+    @pytest.mark.parametrize("name, message", [
+        ("  ", "Case name cannot be empty"),
+        ("missing", "No case named 'missing' found"),
+    ])
+    def test_load_by_name_failures(self, session, flat, name, message):
+        assert case_manager.load_case(name) is False
+        assert message in flat()
+
 
 class TestDelete:
     def test_no_cases(self, session, flat):

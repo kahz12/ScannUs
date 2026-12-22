@@ -47,6 +47,36 @@ def _has_context(text: str, start: int, end: int, keywords: "re.Pattern[str]",
     return bool(keywords.search(text[max(0, start - window):end + window]))
 
 
+_OBFUSCATE_AT_RE = re.compile(r"\s*[\[\({]\s*at\s*[\]\)}]\s*", re.IGNORECASE)
+_OBFUSCATE_DOT_RE = re.compile(r"\s*[\[\({]\s*dot\s*[\]\)}]\s*", re.IGNORECASE)
+_OBFUSCATE_AT_SYM_RE = re.compile(r"\s*[\[\({]\s*@\s*[\]\)}]\s*", re.IGNORECASE)
+_OBFUSCATE_WORD_AT_RE = re.compile(
+    r"(?<=\w)\s+at\s+(?=[\w-]+(?:\s+dot\s+[\w-]+)+)", re.IGNORECASE,
+)
+_OBFUSCATE_WORD_DOT_RE = re.compile(r"(?<=\w)\s+dot\s+(?=\w)", re.IGNORECASE)
+_OBFUSCATE_SPACED_AT_RE = re.compile(r"\s*@\s*")
+_OBFUSCATE_SPACED_DOT_RE = re.compile(r"(?<=\w)\s+\.\s+(?=\w)")
+_LOCAL_VERSION_RE = re.compile(r"^\d+\.\d+")
+_MAILTO_HREF_RE = re.compile(r'href=["\']mailto:([^"\'?\s]+)', re.IGNORECASE)
+_TEL_HREF_RE = re.compile(r'href=["\']tel:([^"\'?\s]+)', re.IGNORECASE)
+_WS_RE = re.compile(r"\s+")
+_NON_DIGIT_RE = re.compile(r"\D")
+_IBAN_RE = re.compile(
+    r"\b([A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,8}(?:[ ]?[A-Z0-9]{1,4})?)\b"
+)
+_CARD_CANDIDATE_RE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+_CUIT_CANDIDATE_RE = re.compile(r"(?<![\d+])(\d{2}[- ]?\d{8}[- ]?\d)(?!\d)")
+_DNI_ES_RE = re.compile(r"\b(\d{8}[A-HJ-NP-TV-Z])\b", re.IGNORECASE)
+_DNI_AR_RE = re.compile(
+    r"\bD\.?N\.?I\.?[:\s-]*([0-9]{1,3}(?:[.\s][0-9]{3}){1,2}|\d{7,8})\b",
+    re.IGNORECASE,
+)
+_RFC_RE = re.compile(r"\b([A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3})\b", re.IGNORECASE)
+_SSN_RE = re.compile(r"\b(\d{3})-(\d{2})-(\d{4})\b")
+_CPF_RE = re.compile(r"\b(\d{3}\.\d{3}\.\d{3}-\d{2})\b")
+_SIN_RE = re.compile(r"\b(\d{3}-\d{3}-\d{3})\b")
+
+
 def _decode_email_obfuscation(text: str) -> str:
     """
     Decodes common anti-scraping obfuscation patterns in plain text so that
@@ -60,21 +90,18 @@ def _decode_email_obfuscation(text: str) -> str:
     text = html.unescape(text)
 
     # Bracketed/braced/parenthesised variants — consume surrounding whitespace too
-    text = re.sub(r"\s*[\[\({]\s*at\s*[\]\)}]\s*", "@", text, flags=re.IGNORECASE)
-    text = re.sub(r"\s*[\[\({]\s*dot\s*[\]\)}]\s*", ".", text, flags=re.IGNORECASE)
-    text = re.sub(r"\s*[\[\({]\s*@\s*[\]\)}]\s*", "@", text, flags=re.IGNORECASE)
+    text = _OBFUSCATE_AT_RE.sub("@", text)
+    text = _OBFUSCATE_DOT_RE.sub(".", text)
+    text = _OBFUSCATE_AT_SYM_RE.sub("@", text)
 
     # Space-surrounded "at" only when the domain side also uses obfuscated "dot",
     # so ordinary English prose ("available at acme.org") is not misread as an address.
-    text = re.sub(
-        r"(?<=\w)\s+at\s+(?=[\w-]+(?:\s+dot\s+[\w-]+)+)",
-        "@", text, flags=re.IGNORECASE,
-    )
-    text = re.sub(r"(?<=\w)\s+dot\s+(?=\w)", ".", text, flags=re.IGNORECASE)
+    text = _OBFUSCATE_WORD_AT_RE.sub("@", text)
+    text = _OBFUSCATE_WORD_DOT_RE.sub(".", text)
 
     # Final safety pass: remove stray spaces clinging to @ or .
-    text = re.sub(r"\s*@\s*", "@", text)
-    text = re.sub(r"(?<=\w)\s+\.\s+(?=\w)", ".", text)
+    text = _OBFUSCATE_SPACED_AT_RE.sub("@", text)
+    text = _OBFUSCATE_SPACED_DOT_RE.sub(".", text)
 
     return text
 
@@ -106,7 +133,7 @@ def _extract_emails_from_text(text: str) -> set[str]:
             continue
         if _FP_EMAIL_LOCAL_RE.match(local):
             continue
-        if re.search(r"^\d+\.\d+", local):
+        if _LOCAL_VERSION_RE.search(local):
             continue
 
         found.add(addr)
@@ -116,7 +143,7 @@ def _extract_emails_from_text(text: str) -> set[str]:
 def _extract_emails_from_html(text: str) -> set[str]:
     """Extracts emails from ``href="mailto:..."`` attributes in HTML source."""
     found = set()
-    for match in re.finditer(r'href=["\']mailto:([^"\'?\s]+)', text, re.IGNORECASE):
+    for match in _MAILTO_HREF_RE.finditer(text):
         addr = match.group(1).lower().strip()
         if "@" in addr:
             found.add(addr)
@@ -177,7 +204,7 @@ def _extract_phones_from_html(text: str) -> set[str]:
     """Extracts phone numbers from ``href="tel:..."`` attributes in HTML source."""
     seen_canonical: dict[str, str] = {}
 
-    for match in re.finditer(r'href=["\']tel:([^"\'?\s]+)', text, re.IGNORECASE):
+    for match in _TEL_HREF_RE.finditer(text):
         raw = match.group(1).strip()
         for region in ("ZZ", *_PHONE_REGIONS):
             try:
@@ -213,7 +240,7 @@ _IBAN_LENGTHS = {
 
 def _iban_is_valid(candidate: str) -> bool:
     """Validates an IBAN string via ISO 13616 country-length + mod-97 checksum."""
-    raw = re.sub(r"\s+", "", candidate).upper()
+    raw = _WS_RE.sub("", candidate).upper()
     if len(raw) < 15 or not raw[:2].isalpha() or not raw[2:4].isdigit():
         return False
     expected = _IBAN_LENGTHS.get(raw[:2])
@@ -231,14 +258,11 @@ def _iban_is_valid(candidate: str) -> bool:
 
 def _extract_ibans(text: str) -> set[str]:
     """Finds IBAN candidates and returns only those that pass the checksum."""
-    pattern = re.compile(
-        r"\b([A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,8}(?:[ ]?[A-Z0-9]{1,4})?)\b"
-    )
     found: set[str] = set()
-    for m in pattern.finditer(text):
+    for m in _IBAN_RE.finditer(text):
         candidate = m.group(1)
         if _iban_is_valid(candidate):
-            found.add(re.sub(r"\s+", "", candidate).upper())
+            found.add(_WS_RE.sub("", candidate).upper())
     return found
 
 
@@ -293,10 +317,9 @@ def _luhn_ok(number: str) -> bool:
 
 def _extract_credit_cards(text: str) -> set[str]:
     """Extracts credit/debit card numbers from text."""
-    pattern = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
     found: set[str] = set()
-    for m in pattern.finditer(text):
-        digits = re.sub(r"\D", "", m.group(0))
+    for m in _CARD_CANDIDATE_RE.finditer(text):
+        digits = _NON_DIGIT_RE.sub("", m.group(0))
         if not (13 <= len(digits) <= 19 and _card_brand_ok(digits) and _luhn_ok(digits)):
             continue
         if _CARD_GROUPED_RE.fullmatch(m.group(0)) or _has_context(
@@ -318,7 +341,7 @@ def _cuit_is_valid(digits: str) -> bool:
     if len(digits) != 11 or not digits.isdigit() or digits[:2] not in _CUIT_PREFIXES:
         return False
     weights = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2]
-    total = sum(int(d) * w for d, w in zip(digits[:10], weights))
+    total = sum(int(d) * w for d, w in zip(digits[:10], weights, strict=True))
     rem = total % 11
     check = 0 if rem == 0 else (11 - rem)
     if check == 10:
@@ -328,11 +351,10 @@ def _cuit_is_valid(digits: str) -> bool:
 
 def _extract_cuit(text: str) -> set[str]:
     """Extracts Argentine CUIT/CUIL identifiers in ``XX-XXXXXXXX-X`` form."""
-    pattern = re.compile(r"(?<![\d+])(\d{2}[- ]?\d{8}[- ]?\d)(?!\d)")
     found: set[str] = set()
-    for m in pattern.finditer(text):
+    for m in _CUIT_CANDIDATE_RE.finditer(text):
         written = m.group(1)
-        digits = re.sub(r"\D", "", written)
+        digits = _NON_DIGIT_RE.sub("", written)
         if not _cuit_is_valid(digits):
             continue
         if written != digits or _has_context(text, m.start(), m.end(), _CUIT_CONTEXT_RE):
@@ -352,16 +374,13 @@ def _extract_dni(text: str) -> set[str]:
     """Extracts Spanish (validated) and Argentine (labelled) DNI identifiers."""
     found: set[str] = set()
 
-    for m in re.finditer(r"\b(\d{8}[A-HJ-NP-TV-Z])\b", text, re.IGNORECASE):
+    for m in _DNI_ES_RE.finditer(text):
         cand = m.group(1).upper()
         if _dni_es_is_valid(cand):
             found.add(cand)
 
-    for m in re.finditer(
-        r"\bD\.?N\.?I\.?[:\s-]*([0-9]{1,3}(?:[.\s][0-9]{3}){1,2}|\d{7,8})\b",
-        text, re.IGNORECASE,
-    ):
-        digits = re.sub(r"\D", "", m.group(1))
+    for m in _DNI_AR_RE.finditer(text):
+        digits = _NON_DIGIT_RE.sub("", m.group(1))
         if 7 <= len(digits) <= 8:
             found.add(digits)
 
@@ -370,9 +389,8 @@ def _extract_dni(text: str) -> set[str]:
 
 def _extract_rfc(text: str) -> set[str]:
     """Extracts Mexican RFC identifiers (persons and corporations)."""
-    pattern = re.compile(r"\b([A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3})\b", re.IGNORECASE)
     found: set[str] = set()
-    for m in pattern.finditer(text):
+    for m in _RFC_RE.finditer(text):
         cand = m.group(1).upper()
         date_part = cand[-9:-3]
         try:
@@ -418,7 +436,7 @@ def _extract_col_id(text: str) -> set[str]:
     """Extracts Colombian personal documents as ``"<kind> <digits>"`` (CC, TI, CE)."""
     found: set[str] = set()
     for m in _COL_ID_RE.finditer(text):
-        digits = re.sub(r"\D", "", m.group("number"))
+        digits = _NON_DIGIT_RE.sub("", m.group("number"))
         if 6 <= len(digits) <= 11:
             found.add(f"{_col_id_kind(m.group('label'))} {digits}")
     return found
@@ -426,7 +444,7 @@ def _extract_col_id(text: str) -> set[str]:
 
 def _nit_check_digit(digits: str) -> int:
     """The DIAN mod-11 verification digit of a NIT."""
-    total = sum(int(d) * w for d, w in zip(reversed(digits), _NIT_WEIGHTS))
+    total = sum(int(d) * w for d, w in zip(reversed(digits), _NIT_WEIGHTS, strict=False))
     rem = total % 11
     return rem if rem < 2 else 11 - rem
 
@@ -435,7 +453,7 @@ def _extract_nit(text: str) -> set[str]:
     """Extracts Colombian NITs after a ``NIT`` label, checking DIAN mod-11 when present."""
     found: set[str] = set()
     for m in _NIT_RE.finditer(text):
-        digits = re.sub(r"\D", "", m.group("number"))
+        digits = _NON_DIGIT_RE.sub("", m.group("number"))
         if not 6 <= len(digits) <= 10:
             continue
         dv = m.group("dv")
@@ -462,7 +480,7 @@ def _ssn_us_is_valid(area: str, group: str, serial: str) -> bool:
 def _extract_ssn(text: str) -> set[str]:
     """Extract US SSNs (``###-##-####`` only)."""
     found: set[str] = set()
-    for m in re.finditer(r"\b(\d{3})-(\d{2})-(\d{4})\b", text):
+    for m in _SSN_RE.finditer(text):
         area, group, serial = m.groups()
         if _ssn_us_is_valid(area, group, serial):
             found.add(f"{area}-{group}-{serial}")
@@ -485,8 +503,8 @@ def _cpf_is_valid(digits: str) -> bool:
 def _extract_cpf(text: str) -> set[str]:
     """Extract Brazilian CPF identifiers in ``###.###.###-##`` form."""
     found: set[str] = set()
-    for m in re.finditer(r"\b(\d{3}\.\d{3}\.\d{3}-\d{2})\b", text):
-        digits = re.sub(r"\D", "", m.group(1))
+    for m in _CPF_RE.finditer(text):
+        digits = _NON_DIGIT_RE.sub("", m.group(1))
         if _cpf_is_valid(digits):
             found.add(m.group(1))
     return found
@@ -495,8 +513,8 @@ def _extract_cpf(text: str) -> set[str]:
 def _extract_sin(text: str) -> set[str]:
     """Extract Canadian SINs (``###-###-###``) — validated via Luhn checksum."""
     found: set[str] = set()
-    for m in re.finditer(r"\b(\d{3}-\d{3}-\d{3})\b", text):
-        digits = re.sub(r"\D", "", m.group(1))
+    for m in _SIN_RE.finditer(text):
+        digits = _NON_DIGIT_RE.sub("", m.group(1))
         if _luhn_ok(digits):
             found.add(m.group(1))
     return found

@@ -142,7 +142,10 @@ class TestEntityGraph:
         monkeypatch.setattr(wa, "DIR_GRAPHS", str(tmp_path))
         return tmp_path
 
-    def test_relationships_become_a_graph(self, graphs):
+    def test_relationships_become_a_graph(self, graphs, monkeypatch, tmp_path):
+        workdir = tmp_path / "cwd"
+        workdir.mkdir()
+        monkeypatch.chdir(workdir)
         agent = Agent("Ana Lee | Person | works at | Acme | Organization\n"
                       "Acme | Organization | owns | acme.test | Domain\n"
                       "not a relationship line")
@@ -152,6 +155,8 @@ class TestEntityGraph:
         assert path == str(graphs / "g.html")
         html = (graphs / "g.html").read_text()
         assert "Ana Lee" in html and "acme.test" in html
+        assert "lib/vis-" not in html and "lib/bindings/" not in html
+        assert not (workdir / "lib").exists()
 
     @pytest.mark.parametrize("reply, message", [
         ("NO_RELATIONSHIPS", "No sufficient entities found"),

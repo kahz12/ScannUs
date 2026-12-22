@@ -120,7 +120,7 @@ RUNNERS = [
     "_run_guided_search", "_run_direct_search", "_run_tech_scan", "_run_username_enum",
     "_run_email_enum", "_run_phone_osint", "_run_domain_recon", "_run_hibp_menu",
     "findings_hub_menu", "_offer_hub", "delete_case_prompt", "env_config", "openai_config",
-    "select_ia_agent", "load_case", "interactive_analysis_menu",
+    "select_ia_agent", "load_case", "open_loaded_case", "interactive_analysis_menu",
 ]
 
 
@@ -153,7 +153,7 @@ class TestMainMenu:
         ("phone-osint", ["_run_phone_osint"]),
         ("recon",       ["_run_domain_recon"]),
         ("hibp",        ["_run_hibp_menu"]),
-        ("load",        ["select_ia_agent", "load_case", "interactive_analysis_menu"]),
+        ("load",        ["load_case", "open_loaded_case"]),
         ("del-case",    ["delete_case_prompt"]),
         ("config",      ["env_config", "openai_config"]),
     ])
@@ -179,6 +179,32 @@ class TestMainMenu:
         menus.show_main_menu()
 
         assert "1 email" in flat()
+
+    def test_open_loaded_case_with_results_opens_browser(self, monkeypatch, record):
+        browser, hub = record(), record()
+        monkeypatch.setattr(menus, "interactive_analysis_menu", browser)
+        monkeypatch.setattr(menus, "findings_hub_menu", hub)
+        monkeypatch.setattr(state, "LAST_RESULTS", [{"link": "https://acme.test"}])
+        monkeypatch.setattr(state, "CURRENT_CASE", {"investigation": None})
+
+        menus.open_loaded_case()
+
+        assert len(browser.calls) == 1 and hub.calls == []
+
+    def test_open_loaded_case_without_results_shows_report_and_opens_hub(
+            self, monkeypatch, record, flat):
+        browser, hub = record(), record()
+        monkeypatch.setattr(menus, "interactive_analysis_menu", browser)
+        monkeypatch.setattr(menus, "findings_hub_menu", hub)
+        monkeypatch.setattr(state, "LAST_RESULTS", [])
+        monkeypatch.setattr(state, "CURRENT_CASE", {
+            "investigation": {"report": "# Findings\nConfirmed owner: Acme"},
+        })
+
+        menus.open_loaded_case()
+
+        assert browser.calls == [] and len(hub.calls) == 1
+        assert "Confirmed owner: Acme" in flat()
 
 
 # ---------------------------------------------------------------------------
@@ -370,7 +396,7 @@ class TestGuidedSearch:
         menus._run_guided_search()
 
         (query, engine), _ = searches.do_search.calls[0]
-        assert (query, engine) == ('"Ana Lee" AND "alee"', "brave")
+        assert (query, engine) == ('"Ana Lee" "alee"', "brave")
         assert searches.results_menu.calls == [((searches.rows,), {"ia_agent": None})]
         assert [f.value for f in menu_hub.of_kind("username")] == ["alee"]
 
@@ -380,7 +406,7 @@ class TestGuidedSearch:
         menus._run_guided_search()
 
         (query, engine), _ = searches.do_deep_search.calls[0]
-        assert query == '"ana@site.test" AND "+573001234567"'
+        assert query == '"ana@site.test" "+573001234567"'
         assert engine == "duckduckgo"
         assert searches.do_search.calls == []
         assert len(searches.offer.calls) == 1

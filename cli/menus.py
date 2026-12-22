@@ -399,7 +399,7 @@ def _run_guided_search() -> None:
     if email:    hub.add_email(email, source="guided")
     if phone:    hub.add_phone(phone, source="guided")
 
-    query  = " AND ".join(parts)
+    query  = " ".join(parts)
     engine = _select_engine()
 
     if email or phone:
@@ -520,6 +520,25 @@ def show_main_menu() -> None:
         run_guarded(_run_main_choice, choice, label=labels.get(choice, choice))
 
 
+def open_loaded_case(ia_agent=None) -> None:
+    """
+    Opens the most useful interactive view for the currently loaded case:
+    shows any saved investigation report, then opens the results browser if
+    the case has SERP results or the Findings Hub otherwise.
+    """
+    investigation = (state.CURRENT_CASE.get("investigation")
+                     if isinstance(state.CURRENT_CASE, dict) else None)
+    if isinstance(investigation, dict) and investigation.get("report"):
+        from rich.markdown import Markdown
+        console.print()
+        panel(Markdown(investigation["report"]),
+              title="Saved Investigation Report", border="green")
+    if state.LAST_RESULTS:
+        interactive_analysis_menu(state.LAST_RESULTS, ia_agent)
+    else:
+        findings_hub_menu(ia_agent)
+
+
 def _run_main_choice(choice: str) -> None:
     """Runs the tool picked in the main menu."""
     if choice == "guided":
@@ -554,9 +573,8 @@ def _run_main_choice(choice: str) -> None:
         _run_hibp_menu()
     elif choice == "load":
         header_bar("Load Case", "Restore a saved investigation")
-        ia_agent = select_ia_agent()
-        if ia_agent and load_case():
-            interactive_analysis_menu(state.LAST_RESULTS, ia_agent)
+        if load_case():
+            open_loaded_case()
     elif choice == "del-case":
         header_bar("Delete Case", "Remove a saved investigation")
         delete_case_prompt()
@@ -581,6 +599,7 @@ __all__ = [
     "findings_hub_menu",
     "get_hub",
     "interactive_analysis_menu",
+    "open_loaded_case",
     "process_selected_url",
     "select_ia_agent",
     "show_main_menu",

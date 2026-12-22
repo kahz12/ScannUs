@@ -208,7 +208,7 @@ class TestWayback:
         }
         fetches = []
 
-        def fake_get(url, timeout=None, headers=None):
+        def fake_get(url, timeout=None, headers=None, stream=False):
             fetches.append(url)
             ts = next(k for k in pages if k in url)
             return SimpleNamespace(

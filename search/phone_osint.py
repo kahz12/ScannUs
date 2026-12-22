@@ -120,10 +120,11 @@ def _build_footprint(e164: str, national: str, region_code: str) -> list[dict]:
 
     footprint: list[dict] = []
     if dork:
+        grouped = f"({dork})" if len(forms) > 1 else dork
         footprint.append({"label": "Exact-match web search", "kind": "search", "value": dork})
         footprint.append({"label": "Social mentions search",
                           "kind": "search",
-                          "value": f'{dork} (site:facebook.com OR site:twitter.com OR site:instagram.com)'})
+                          "value": f'{grouped} (site:facebook.com OR site:twitter.com OR site:instagram.com)'})
     if region_code:
         footprint.append({
             "label": "Truecaller lookup",

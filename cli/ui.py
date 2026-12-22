@@ -406,7 +406,7 @@ def _gradient_banner() -> Text:
         THEME["BANNER_4"], THEME["BANNER_5"], THEME["BANNER_6"],
     ]
     text = Text()
-    for line, style in zip(_BANNER_LINES, palette):
+    for line, style in zip(_BANNER_LINES, palette, strict=True):
         text.append(line + "\n", style=style)
     return text
 

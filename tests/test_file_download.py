@@ -35,3 +35,11 @@ def test_corrupt_pdf_reports_an_error_instead_of_crashing(tmp_path, monkeypatch)
     FileDownload(str(tmp_path)).extract_metadata(str(pdf))
 
     assert "PDF metadata error" in errors[0]
+
+
+def test_safe_filename_rejects_dot_segments_and_unsafe_chars():
+    name, hashed = FileDownload._safe_filename("..", "https://acme.test/..")
+    assert hashed is True and name.endswith(".bin")
+
+    name, hashed = FileDownload._safe_filename("report (final)!.pdf", "https://acme.test/r")
+    assert hashed is False and name == "report_final_.pdf"
